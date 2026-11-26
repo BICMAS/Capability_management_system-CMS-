@@ -24,6 +24,20 @@ Check it is running:
 - `GET /api/v1/health`: liveness (the process is up)
 - `GET /api/v1/health/ready`: readiness (database reachable, pgvector version)
 
+## Trying the API
+
+[docs/curl.md](docs/curl.md) has a ready-to-paste curl command for every endpoint, plus a typical end-to-end run.
+
+## Public tenant lookup
+
+`GET /api/v1/tenants/:slug` needs no login. A tenant's login page at `<slug>.bicmas.com` uses it to check the tenant exists before showing the sign-in form.
+
+- `200 { "tenant": { "slug", "name", "status": "active" | "suspended" } }`
+- `404 TENANT_NOT_FOUND` for unknown slugs and for drafts (drafts are not tenants yet)
+- Limited to 60 lookups per minute per IP, to make guessing tenant names harder
+
+For checking whether a slug is free while setting up an organisation, super admins use `GET /organisations/slug-availability` instead.
+
 ## Authentication
 
 Login returns a JWT access token. Send it on later requests as `Authorization: Bearer <token>`.
@@ -226,6 +240,28 @@ Every error response has the same shape:
 ```
 
 Unexpected errors return `500 INTERNAL_SERVER_ERROR` without leaking internals. Each response carries an `x-request-id` header that matches the logs.
+
+## Deploying to Railway
+
+`railway.json` configures the service:
+
+- **Build:** `npm install`, which runs `prisma generate`. No database is needed at build time.
+- **Pre-deploy:** `npm run db:deploy` applies any new migrations before the new version starts. If a migration fails, the deploy stops and the old version keeps running.
+- **Start:** `npm start`. Railway checks `/api/v1/health` before switching traffic.
+
+Set these variables on the API service (Railway > service > Variables):
+
+| Variable         | Value                                                                 |
+| ---------------- | --------------------------------------------------------------------- |
+| `DATABASE_URL`   | `${{Postgres.DATABASE_URL}}` (reference to the Postgres service)      |
+| `JWT_SECRET`     | A new random value, 32+ characters (not the one in your local `.env`) |
+| `NODE_ENV`       | `production`                                                          |
+| `SMTP_URL`       | Your SMTP server, e.g. `smtps://user:password@smtp.example.com:465`   |
+| `APP_URL`        | The web app's public URL (invite links point here)                    |
+| `MAIL_FROM`      | Optional; defaults to `BICMAS <no-reply@bicmasinstitute.com>`         |
+| `JWT_EXPIRES_IN` | Optional; defaults to `1h`                                            |
+
+Railway sets `PORT` itself. In production the app refuses to start without `DATABASE_URL`, `JWT_SECRET` and `SMTP_URL`, and the error lists what is missing.
 
 ## Notes
 
