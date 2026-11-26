@@ -15,8 +15,3 @@ export async function setPassword(req, res) {
   const { email } = await authService.setPassword(req.body);
   res.json({ message: 'Password set. You can now sign in.', email });
 }
-
-export async function resetPassword(req, res) {
-  const { email } = await authService.resetPassword(req.body);
-  res.json({ message: 'Password reset. Check your email for instructions.', email });
-}
