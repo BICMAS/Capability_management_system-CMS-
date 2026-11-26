@@ -1,0 +1,114 @@
+// BICMAS API database schema.
+// Connection settings live in prisma.config.js (Prisma 7 no longer reads them from here).
+
+generator client {
+  // prisma-client-js generates plain JavaScript, which suits this JS (non-TypeScript) project.
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// Labels and access per tier live in src/lib/subscriptionTiers.js.
+enum SubscriptionTier {
+  ENTERPRISE_PLUS
+  STANDARD
+  PILOT_TRIAL
+}
+
+// DRAFT: saved from the setup form, no users yet. ACTIVE: provisioned (admin role + admin invited).
+enum OrganisationStatus {
+  DRAFT
+  ACTIVE
+}
+
+// A customer organisation (tenant). All organisational data is scoped to one.
+// Only super admins create organisations; each gets an "Organisation Admin" system role.
+model Organisation {
+  id               String             @id @default(uuid()) @db.Uuid
+  // Legal entity name, e.g. "Acme Corp".
+  name             String
+  // Tenant URL slug (acme -> acme.bicmas.com). May be empty while the organisation is a draft.
+  slug             String?            @unique
+  subscriptionTier SubscriptionTier?  @map("subscription_tier")
+  // Feature keys switched on for this tenant (catalogue in src/lib/subscriptionTiers.js).
+  // Starts as the tier's defaults; super admins can add or remove features per customer.
+  features         String[]           @default([])
+  status           OrganisationStatus @default(ACTIVE)
+  // Deactivating an active organisation blocks every user in it from signing in.
+  isActive         Boolean            @default(true) @map("is_active")
+  // Initial admin details saved with a draft. Cleared once the admin account is created.
+  draftAdminName   String?            @map("draft_admin_name")
+  draftAdminEmail  String?            @map("draft_admin_email")
+  provisionedAt    DateTime?          @map("provisioned_at")
+  createdAt        DateTime           @default(now()) @map("created_at")
+  updatedAt        DateTime           @updatedAt @map("updated_at")
+
+  users User[]
+  roles Role[]
+
+  @@map("organisations")
+}
+
+// An access role inside one organisation. Org admins create these and pick permissions
+// from the catalogue in src/lib/permissions.js.
+model Role {
+  id             String   @id @default(uuid()) @db.Uuid
+  organisationId String   @map("organisation_id") @db.Uuid
+  name           String
+  description    String?
+  permissions    String[] @default([])
+  // The built-in "Organisation Admin" role: always has every permission, cannot be edited or deleted.
+  isSystem       Boolean  @default(false) @map("is_system")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  organisation Organisation @relation(fields: [organisationId], references: [id], onDelete: Restrict)
+  users        User[]
+
+  @@unique([organisationId, name])
+  @@map("roles")
+}
+
+model User {
+  id             String    @id @default(uuid()) @db.Uuid
+  // Null only for super admins, who sit above all organisations (enforced by a CHECK constraint).
+  organisationId String?   @map("organisation_id") @db.Uuid
+  isSuperAdmin   Boolean   @default(false) @map("is_super_admin")
+  roleId         String?   @map("role_id") @db.Uuid
+  // Stored lower-cased. Unique across the platform so login needs only email + password.
+  email          String    @unique
+  // Null until the user sets a password from their invite email (or for SSO-only accounts, added later).
+  passwordHash   String?   @map("password_hash")
+  firstName      String    @map("first_name")
+  lastName       String    @map("last_name")
+  isActive       Boolean   @default(true) @map("is_active")
+  lastLoginAt    DateTime? @map("last_login_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  organisation   Organisation?       @relation(fields: [organisationId], references: [id], onDelete: Restrict)
+  role           Role?               @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  passwordTokens PasswordSetupToken[]
+
+  @@index([organisationId])
+  @@index([roleId])
+  @@map("users")
+}
+
+// Single-use link sent by email so an invited user can set their password.
+// Only a SHA-256 hash of the token is stored; the raw token exists only in the email.
+model PasswordSetupToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  tokenHash String    @unique @map("token_hash")
+  expiresAt DateTime  @map("expires_at")
+  usedAt    DateTime? @map("used_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("password_setup_tokens")
+}

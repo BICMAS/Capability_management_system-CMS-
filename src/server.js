@@ -1,0 +1,34 @@
+import { createApp } from './app.js';
+import { env } from './config/env.js';
+import { logger } from './lib/logger.js';
+import { prisma } from './lib/prisma.js';
+
+const app = createApp();
+
+const server = app.listen(env.PORT, () => {
+  logger.info(`BICMAS API listening on http://localhost:${env.PORT} (${env.NODE_ENV})`);
+});
+
+let shuttingDown = false;
+async function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  logger.info({ signal }, 'Shutting down');
+
+  // Stop accepting new connections, then close the database pool.
+  server.close(async () => {
+    await prisma.$disconnect();
+    logger.info('Shutdown complete');
+    process.exit(0);
+  });
+
+  // Force exit if connections do not drain in time.
+  setTimeout(() => process.exit(1), 10_000).unref();
+}
+
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('unhandledRejection', (reason) => {
+  logger.fatal({ err: reason }, 'Unhandled promise rejection');
+  shutdown('unhandledRejection');
+});
