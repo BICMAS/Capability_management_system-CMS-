@@ -27,8 +27,8 @@ export async function provision(req, res) {
 }
 
 export async function list(req, res) {
-  const organisations = await organisationsService.listOrganisations(req.validated.query);
-  res.json({ organisations });
+  // { organisations, pagination }
+  res.json(await organisationsService.listOrganisations(req.validated.query));
 }
 
 export async function get(req, res) {

@@ -121,14 +121,17 @@ Invited users get an email with a single-use set-password link. Without `SMTP_UR
 
 These endpoints back the tenant setup form (General Configuration + Initial Admin Account).
 
-| Form field         | API field                                                              |
-| ------------------ | ---------------------------------------------------------------------- |
-| Legal entity name  | `name`                                                                 |
-| Tenant URL slug    | `slug` (`acme` -> acme.bicmas.com; generated from the name if omitted) |
-| Subscription tier  | `subscriptionTier`: `ENTERPRISE_PLUS`, `STANDARD` or `PILOT_TRIAL`     |
-| Features checklist | `features`: array of feature keys (omit to use the tier's defaults)    |
-| Admin name         | `admin.name` (full name; split into first and last name)               |
-| Admin email        | `admin.email`                                                          |
+| Form field         | API field                                                                         |
+| ------------------ | --------------------------------------------------------------------------------- |
+| Legal entity name  | `name`                                                                            |
+| Tenant URL slug    | `slug` (`acme` -> acme.bicmas.com; generated from the name if omitted)            |
+| Subscription tier  | `subscriptionTier`: `ENTERPRISE_PLUS`, `STANDARD` or `PILOT_TRIAL`                |
+| Features checklist | `features`: array of feature keys (omit to use the tier's defaults)               |
+| Admin name         | `admin.name` (full name; split into first and last name)                          |
+| Admin email        | `admin.email`                                                                     |
+| Billing cycle      | `billingCycle`: `MONTHLY` (default) or `ANNUAL`                                   |
+| Renewal date       | `renewalDate`: `"2027-01-12"`, `ANNUAL` only (default: a year after provisioning) |
+| Shards             | `shardCount`: 1–64 (default 1)                                                    |
 
 | Button                               | Call                                                       |
 | ------------------------------------ | ---------------------------------------------------------- |
@@ -137,23 +140,55 @@ These endpoints back the tenant setup form (General Configuration + Initial Admi
 | Save Draft (existing draft)          | `PATCH /organisations/:id` — `null` or `""` clears a field |
 | Provision Resources (existing draft) | `POST /organisations/:id/provision`                        |
 
-Provisioning creates the organisation's "Organisation Admin" role and its admin, and emails the admin a set-password link. It completes immediately, so the response already shows `status: "active"`. Drafts create no users and send no email.
+Provisioning creates the organisation's "Organisation Admin" role and its admin, and emails the admin a set-password link. It completes immediately; the response shows `status: "mfa_pending"` until the admin sets their password. Drafts create no users and send no email.
 
-| Method and path                                        | Body                                                                                | Result                                                                             |
-| ------------------------------------------------------ | ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `GET /organisations/features`                          |                                                                                     | `{ features: [{ key, label, description }] }` for the checklist                    |
-| `GET /organisations/subscription-tiers`                |                                                                                     | `{ tiers: [{ value, label, defaultFeatures }] }` for the dropdown                  |
-| `GET /organisations/slug-availability?slug=acme`       |                                                                                     | `{ slug, available, reason?: taken/reserved/invalid, message? }`                   |
-| `POST /organisations`                                  | `{ name, slug?, subscriptionTier, features?, admin: { name, email } }`              | `201 { organisation, admin, inviteSent }`                                          |
-| `POST /organisations/drafts`                           | `{ name, slug?, subscriptionTier?, features?, admin?: { name?, email? } }`          | `201 { organisation }` with `status: "draft"`, `draftAdmin`                        |
-| `POST /organisations/:id/provision`                    |                                                                                     | `{ organisation, admin, inviteSent }`; `400 DRAFT_INCOMPLETE` lists missing fields |
-| `GET /organisations?status=draft\|active\|suspended`   |                                                                                     | `{ organisations }`, each with `userCount`                                         |
-| `GET /organisations/:id`                               |                                                                                     | `{ organisation }` including its `admins`                                          |
-| `PATCH /organisations/:id`                             | draft: any form field; active: `{ name?, subscriptionTier?, features?, isActive? }` | `{ organisation }`; `isActive: false` suspends every sign-in                       |
-| `DELETE /organisations/:id`                            |                                                                                     | `204`; drafts only (`409 NOT_A_DRAFT` otherwise)                                   |
-| `POST /organisations/:id/admins/:userId/resend-invite` |                                                                                     | `{ inviteSent }`                                                                   |
+| Method and path                                                   | Body                                                                                                                          | Result                                                                             |
+| ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `GET /organisations/features`                                     |                                                                                                                               | `{ features: [{ key, label, description }] }` for the checklist                    |
+| `GET /organisations/subscription-tiers`                           |                                                                                                                               | `{ tiers: [{ value, label, defaultFeatures }] }` for the dropdown                  |
+| `GET /organisations/slug-availability?slug=acme`                  |                                                                                                                               | `{ slug, available, reason?: taken/reserved/invalid, message? }`                   |
+| `POST /organisations`                                             | `{ name, slug?, subscriptionTier, features?, admin: { name, email } }`                                                        | `201 { organisation, admin, inviteSent }`                                          |
+| `POST /organisations/drafts`                                      | `{ name, slug?, subscriptionTier?, features?, admin?: { name?, email? } }`                                                    | `201 { organisation }` with `status: "draft"`, `draftAdmin`                        |
+| `POST /organisations/:id/provision`                               |                                                                                                                               | `{ organisation, admin, inviteSent }`; `400 DRAFT_INCOMPLETE` lists missing fields |
+| `GET /organisations?search=&status=&sort=&order=&page=&pageSize=` |                                                                                                                               | `{ organisations, pagination }` (the tenant directory, see below)                  |
+| `GET /organisations/:id`                                          |                                                                                                                               | `{ organisation }`: the directory fields plus its `admins`                         |
+| `PATCH /organisations/:id`                                        | draft: any form field; active: `{ name?, subscriptionTier?, features?, billingCycle?, renewalDate?, shardCount?, isActive? }` | `{ organisation }`; `isActive: false` suspends every sign-in                       |
+| `DELETE /organisations/:id`                                       |                                                                                                                               | `204`; drafts only (`409 NOT_A_DRAFT` otherwise)                                   |
+| `POST /organisations/:id/admins/:userId/resend-invite`            |                                                                                                                               | `{ inviteSent }`                                                                   |
 
-`organisation.status` is `draft`, `active` or `suspended`. The tenant URL slug and the admin cannot change after provisioning. Reserved slugs (`www`, `api`, `admin`, `app`, and others) are rejected. Error codes: `SLUG_TAKEN`, `EMAIL_TAKEN`, `DRAFT_INCOMPLETE`, `ALREADY_PROVISIONED`, `NOT_A_DRAFT`.
+#### Tenant directory
+
+`GET /organisations` takes these optional query parameters:
+
+| Parameter  | Values                                                                                               |
+| ---------- | ---------------------------------------------------------------------------------------------------- |
+| `search`   | Part of the name, tenant ID (`FEE-8831-N31`, `ID: FEE-8831-N31` works too) or slug; or the full UUID |
+| `status`   | `draft`, `mfa_pending`, `active`, `suspended`                                                        |
+| `sort`     | `createdAt` (default, newest first), `name`, `subscription`, `status`                                |
+| `order`    | `asc` or `desc` (default `desc` for `createdAt`, `asc` otherwise)                                    |
+| `page`     | from 1 (default 1)                                                                                   |
+| `pageSize` | 1–100 (default 25)                                                                                   |
+
+The response is `{ organisations, pagination: { page, pageSize, total, totalPages } }`. Each organisation (and `GET /organisations/:id`) has what the directory table shows:
+
+| Column         | Field                                                                                                                          |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Tenant detail  | `initials` ("FEE"), `name`, `reference` (the "ID: FEE-8831-N31" tenant ID, generated on creation, never changes)               |
+| Entitlements   | `entitlements: [{ key, label }]`, e.g. `{ key: "ld_library", label: "L&D Library" }` (`features` has the keys)                 |
+| Subscription   | `subscription: { tier, tierLabel, billingCycle, renewalDate, renewalLabel }`; `renewalLabel` is `"Monthly"` or `"12 Jan 2027"` |
+| Infrastructure | `infrastructure: { shardCount, activeShards }` ("Shards: 3 Active"); `activeShards` is 0 for drafts and suspended tenants      |
+| Status         | `status` and `statusLabel`, below                                                                                              |
+
+| `status`      | `statusLabel` | Meaning                                                               |
+| ------------- | ------------- | --------------------------------------------------------------------- |
+| `draft`       | Draft         | Saved from the setup form, not provisioned                            |
+| `mfa_pending` | MFA Pending   | Provisioned, but no organisation admin has finished account setup yet |
+| `active`      | Active        | Provisioned and an admin has set their password                       |
+| `suspended`   | Suspended     | Deactivated (`isActive: false`); nobody in it can sign in             |
+
+MFA does not exist yet, so `mfa_pending` currently means "the admin has not set their password from the invite". When MFA is added, finishing MFA enrolment will become part of the same check (`src/lib/organisationStatus.js`).
+
+The tenant URL slug and the admin cannot change after provisioning. Reserved slugs (`www`, `api`, `admin`, `app`, and others) are rejected. Error codes: `SLUG_TAKEN`, `EMAIL_TAKEN`, `DRAFT_INCOMPLETE`, `ALREADY_PROVISIONED`, `NOT_A_DRAFT`.
 
 ### Subscription tiers and features
 
@@ -174,6 +209,24 @@ Each tier comes with default features; the super admin can tick or untick featur
 - `GET /auth/me` returns `organisation.subscriptionTier` and `organisation.features`, so the app can hide modules the organisation does not have.
 - Guard a module's routes with `requireFeature('<key>')` from `src/middleware/auth.js`; organisations without the feature get `403 FEATURE_NOT_ENABLED`.
 - Defaults and the catalogue live in `src/lib/subscriptionTiers.js`.
+
+### Super admin dashboard: `GET /api/v1/platform/overview`
+
+One call returns everything on the dashboard. Optional query parameters: `months` (1–24, default 5) and `limit` (1–50, default 5).
+
+```bash
+curl -s "$API/platform/overview?months=5&limit=5" -H "Authorization: Bearer $TOKEN"
+```
+
+| Dashboard element                         | Response field                                                                                                             |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| Active tenants, "+4 this week"            | `activeTenants.total`, `activeTenants.addedThisWeek` (provisioned in the last 7 days, not suspended)                       |
+| Global user base                          | `globalUserBase.total` (active users in provisioned organisations; super admins excluded)                                  |
+| Cross-tenant activity trend               | `activityTrend[]`: `{ month: "2026-07", label: "Jul", requests }`, oldest first; months with no data are `0`               |
+| Top tenants by platform usage             | `topTenants[]`: `{ id, name, slug, initials, userCount, apiRequests24h, subscriptionTier, subscriptionTierLabel, status }` |
+| "Open" (admin console) / "Full directory" | `GET /organisations/:id` / `GET /organisations`                                                                            |
+
+"Activity" means authenticated API requests made by a tenant's users. `authenticate` counts them in memory per organisation per UTC hour (`src/lib/usageMeter.js`), and the counts are written to `tenant_usage_hourly` every 30 seconds and on shutdown. Super admin requests are not counted. Top tenants are sorted by requests in the last 24 hours, then by user count.
 
 ### Organisation: `/api/v1/roles` and `/api/v1/users`
 

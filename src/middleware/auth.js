@@ -2,6 +2,7 @@ import { verifyAccessToken } from '../lib/jwt.js';
 import { prisma } from '../lib/prisma.js';
 import { effectivePermissions } from '../lib/permissions.js';
 import { AppError } from '../utils/AppError.js';
+import { recordRequest } from '../lib/usageMeter.js';
 
 /**
  * Requires a valid "Authorization: Bearer <token>" header for an active account.
@@ -39,6 +40,9 @@ export async function authenticate(req, _res, next) {
   if (!user || !user.isActive || (user.organisation && !user.organisation.isActive)) {
     return next(AppError.unauthorized('Account is no longer active'));
   }
+
+  // Tenant usage for the super admin dashboard (super admins have no organisation and are not counted).
+  recordRequest(user.organisationId);
 
   req.auth = {
     userId: user.id,

@@ -2,6 +2,7 @@ import { createApp } from './app.js';
 import { env } from './config/env.js';
 import { logger } from './lib/logger.js';
 import { prisma } from './lib/prisma.js';
+import { stopUsageMeter } from './lib/usageMeter.js';
 
 const app = createApp();
 
@@ -17,6 +18,7 @@ async function shutdown(signal) {
 
   // Stop accepting new connections, then close the database pool.
   server.close(async () => {
+    await stopUsageMeter(); // write buffered API usage counts
     await prisma.$disconnect();
     logger.info('Shutdown complete');
     process.exit(0);

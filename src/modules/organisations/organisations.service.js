@@ -1,6 +1,19 @@
 import { prisma } from '../../lib/prisma.js';
 import { ORG_ADMIN_ROLE_NAME } from '../../lib/permissions.js';
-import { SUBSCRIPTION_TIERS, defaultFeaturesFor, normaliseFeatures } from '../../lib/subscriptionTiers.js';
+import {
+  FEATURES,
+  FEATURE_KEYS,
+  SUBSCRIPTION_TIERS,
+  defaultFeaturesFor,
+  normaliseFeatures,
+} from '../../lib/subscriptionTiers.js';
+import { generateReference, initials } from '../../lib/tenantReference.js';
+import {
+  ORGANISATION_STATUSES,
+  adminSetupSelect,
+  statusOf,
+  statusWhere,
+} from '../../lib/organisationStatus.js';
 import { issuePasswordSetupToken, sendInviteEmail } from '../../lib/invites.js';
 import { AppError } from '../../utils/AppError.js';
 import { isUniqueViolation } from '../../utils/prismaErrors.js';
@@ -8,10 +21,14 @@ import { RESERVED_SLUGS, slugField } from './organisations.schemas.js';
 
 const organisationSelect = {
   id: true,
+  reference: true,
   name: true,
   slug: true,
   subscriptionTier: true,
   features: true,
+  billingCycle: true,
+  renewalDate: true,
+  shardCount: true,
   status: true,
   isActive: true,
   draftAdminName: true,
@@ -20,6 +37,7 @@ const organisationSelect = {
   createdAt: true,
   updatedAt: true,
   _count: { select: { users: true } },
+  ...adminSetupSelect,
 };
 
 const adminSelect = {
@@ -32,19 +50,62 @@ const adminSelect = {
   lastLoginAt: true,
 };
 
-/** draft | active | suspended, for display. */
-function displayStatus(organisation) {
-  if (organisation.status === 'DRAFT') return 'draft';
-  return organisation.isActive ? 'active' : 'suspended';
+const toDateString = (date) => (date ? date.toISOString().slice(0, 10) : null); // "2027-01-12"
+
+/** "Monthly", "12 Jan 2027", or "Annual" for an annual draft with no date yet. */
+function renewalLabel(billingCycle, renewalDate) {
+  if (billingCycle === 'MONTHLY') return 'Monthly';
+  if (!renewalDate) return 'Annual';
+  return renewalDate.toLocaleDateString('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
 }
 
-function toPublicOrganisation({ _count, draftAdminName, draftAdminEmail, status, ...organisation }) {
+/** Feature keys -> [{ key, label }] in catalogue order (the "Entitlements" column). */
+function entitlementsOf(features) {
+  return FEATURE_KEYS.filter((key) => features.includes(key)).map((key) => ({
+    key,
+    label: FEATURES[key].label,
+  }));
+}
+
+function toPublicOrganisation({
+  _count,
+  users,
+  draftAdminName,
+  draftAdminEmail,
+  status,
+  billingCycle,
+  renewalDate,
+  shardCount,
+  ...organisation
+}) {
+  const displayStatus = statusOf({ status, isActive: organisation.isActive, users });
+  const tierLabel = organisation.subscriptionTier
+    ? SUBSCRIPTION_TIERS[organisation.subscriptionTier].label
+    : null;
   return {
     ...organisation,
-    status: displayStatus({ status, isActive: organisation.isActive }),
-    subscriptionTierLabel: organisation.subscriptionTier
-      ? SUBSCRIPTION_TIERS[organisation.subscriptionTier].label
-      : null,
+    initials: initials(organisation.name),
+    status: displayStatus,
+    statusLabel: ORGANISATION_STATUSES[displayStatus],
+    subscriptionTierLabel: tierLabel,
+    entitlements: entitlementsOf(organisation.features),
+    subscription: {
+      tier: organisation.subscriptionTier,
+      tierLabel,
+      billingCycle,
+      renewalDate: toDateString(renewalDate),
+      renewalLabel: renewalLabel(billingCycle, renewalDate),
+    },
+    infrastructure: {
+      shardCount,
+      // Shards only run once the tenant is provisioned and not suspended.
+      activeShards: displayStatus === 'draft' || displayStatus === 'suspended' ? 0 : shardCount,
+    },
     userCount: _count.users,
     // Only drafts carry the admin details typed into the form; active ones have real admins.
     ...(status === 'DRAFT' ? { draftAdmin: { name: draftAdminName, email: draftAdminEmail } } : {}),
@@ -82,6 +143,49 @@ function resolveFeatures({ features, subscriptionTier }, current = {}) {
     return defaultFeaturesFor(subscriptionTier);
   }
   return undefined;
+}
+
+function oneYearFromNow() {
+  const now = new Date();
+  return new Date(Date.UTC(now.getUTCFullYear() + 1, now.getUTCMonth(), now.getUTCDate()));
+}
+
+/**
+ * Billing fields to store. MONTHLY never has a renewal date. ANNUAL keeps the date given (or the
+ * current one); a live organisation without one renews a year from now. Returns {} when unchanged.
+ */
+function resolveBilling({ billingCycle, renewalDate }, current, { live }) {
+  if (billingCycle === undefined && renewalDate === undefined) {
+    if (live && current.billingCycle === 'ANNUAL' && !current.renewalDate) {
+      return { renewalDate: oneYearFromNow() };
+    }
+    return {};
+  }
+  const cycle = billingCycle ?? current.billingCycle ?? 'MONTHLY';
+  if (cycle === 'MONTHLY') {
+    if (renewalDate) {
+      throw AppError.badRequest('renewalDate only applies to ANNUAL billing', [
+        {
+          location: 'body',
+          path: 'renewalDate',
+          message: 'Set billingCycle to ANNUAL to use a renewal date',
+        },
+      ]);
+    }
+    return { billingCycle: cycle, renewalDate: null };
+  }
+  const date = renewalDate !== undefined ? renewalDate : current.renewalDate;
+  return { billingCycle: cycle, renewalDate: date ?? (live ? oneYearFromNow() : null) };
+}
+
+/** A reference ID ("FEE-8831-N31") no other organisation uses. */
+async function uniqueReference(name) {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const reference = generateReference(name);
+    const taken = await prisma.organisation.findUnique({ where: { reference }, select: { id: true } });
+    if (!taken) return reference;
+  }
+  throw new AppError(503, 'REFERENCE_UNAVAILABLE', 'Could not allocate a tenant ID; please try again');
 }
 
 async function assertSlugAvailable(slug, excludingId) {
@@ -122,7 +226,16 @@ async function inviteAdmin(user, organisationName, token) {
 }
 
 /** "Provision Resources" on a new form: creates an active organisation and invites its admin. */
-export async function createOrganisation({ name, slug, subscriptionTier, features, admin }) {
+export async function createOrganisation({
+  name,
+  slug,
+  subscriptionTier,
+  features,
+  billingCycle,
+  renewalDate,
+  shardCount,
+  admin,
+}) {
   const finalSlug = slug ?? slugify(name);
   const slugCheck = slugField.safeParse(finalSlug);
   if (!slugCheck.success) {
@@ -132,6 +245,8 @@ export async function createOrganisation({ name, slug, subscriptionTier, feature
   }
 
   await Promise.all([assertSlugAvailable(finalSlug), assertEmailAvailable(admin.email)]);
+  const billing = resolveBilling({ billingCycle, renewalDate }, {}, { live: true });
+  const reference = await uniqueReference(name);
 
   let created;
   try {
@@ -139,9 +254,12 @@ export async function createOrganisation({ name, slug, subscriptionTier, feature
       const organisation = await tx.organisation.create({
         data: {
           name,
+          reference,
           slug: finalSlug,
           subscriptionTier,
           features: resolveFeatures({ features, subscriptionTier }),
+          ...billing,
+          shardCount,
           status: 'ACTIVE',
           provisionedAt: new Date(),
         },
@@ -166,19 +284,33 @@ export async function createOrganisation({ name, slug, subscriptionTier, feature
 }
 
 /** "Save Draft" on a new form: stores whatever has been filled in. No users are created. */
-export async function createDraft({ name, slug, subscriptionTier, features, admin }) {
+export async function createDraft({
+  name,
+  slug,
+  subscriptionTier,
+  features,
+  billingCycle,
+  renewalDate,
+  shardCount,
+  admin,
+}) {
   await Promise.all([
     slug ? assertSlugAvailable(slug) : null,
     admin?.email ? assertEmailAvailable(admin.email) : null,
   ]);
+  const billing = resolveBilling({ billingCycle, renewalDate }, {}, { live: false });
+  const reference = await uniqueReference(name);
 
   try {
     const organisation = await prisma.organisation.create({
       data: {
         name,
+        reference,
         slug,
         subscriptionTier,
         features: resolveFeatures({ features, subscriptionTier }) ?? [],
+        ...billing,
+        shardCount,
         status: 'DRAFT',
         draftAdminName: admin?.name,
         draftAdminEmail: admin?.email,
@@ -223,7 +355,14 @@ export async function provisionDraft(id) {
       // Only succeeds if it is still a draft, so two clicks cannot provision twice.
       const { count } = await tx.organisation.updateMany({
         where: { id, status: 'DRAFT' },
-        data: { status: 'ACTIVE', provisionedAt: new Date(), draftAdminName: null, draftAdminEmail: null },
+        data: {
+          status: 'ACTIVE',
+          provisionedAt: new Date(),
+          draftAdminName: null,
+          draftAdminEmail: null,
+          // An annual draft saved without a renewal date renews a year from provisioning.
+          ...resolveBilling({}, draft, { live: true }),
+        },
       });
       if (count === 0) {
         throw new AppError(409, 'ALREADY_PROVISIONED', 'This organisation has already been provisioned');
@@ -241,19 +380,66 @@ export async function provisionDraft(id) {
   return { organisation: toPublicOrganisation(organisation), admin: toPublicAdmin(created.user), inviteSent };
 }
 
-export async function listOrganisations({ status } = {}) {
-  const where = {
-    draft: { status: 'DRAFT' },
-    active: { status: 'ACTIVE', isActive: true },
-    suspended: { status: 'ACTIVE', isActive: false },
-  }[status];
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-  const organisations = await prisma.organisation.findMany({
-    where,
-    select: organisationSelect,
-    orderBy: { createdAt: 'desc' },
-  });
-  return organisations.map(toPublicOrganisation);
+/** Matches the name, tenant ID (reference), slug, or the exact UUID. "ID: FEE-8831-N31" works too. */
+function searchWhere(search) {
+  const term = search?.replace(/^id:\s*/i, '').trim();
+  if (!term) return undefined;
+  const or = [
+    { name: { contains: term, mode: 'insensitive' } },
+    { reference: { contains: term, mode: 'insensitive' } },
+    { slug: { contains: term, mode: 'insensitive' } },
+  ];
+  if (UUID.test(term)) or.push({ id: term.toLowerCase() });
+  return { OR: or };
+}
+
+function orderByFor(sort, order) {
+  const dir = order ?? (sort === 'createdAt' ? 'desc' : 'asc');
+  switch (sort) {
+    case 'name':
+      return [{ name: dir }, { id: 'asc' }];
+    case 'subscription':
+      // Ascending: Enterprise Plus, Standard, Pilot / Trial, then drafts with no tier.
+      return [{ subscriptionTier: { sort: dir, nulls: 'last' } }, { name: 'asc' }, { id: 'asc' }];
+    case 'status':
+      // Ascending: drafts, then provisioned (active / MFA pending), then suspended.
+      return [{ status: dir }, { isActive: dir === 'asc' ? 'desc' : 'asc' }, { name: 'asc' }, { id: 'asc' }];
+    default:
+      return [{ createdAt: dir }, { id: 'asc' }];
+  }
+}
+
+/**
+ * The tenant directory: filter by status, search by name or ID, sort by a column, one page at a time.
+ * Returns { organisations, pagination: { page, pageSize, total, totalPages } }.
+ */
+export async function listOrganisations({
+  status,
+  search,
+  sort = 'createdAt',
+  order,
+  page = 1,
+  pageSize = 25,
+} = {}) {
+  const filters = [statusWhere(status), searchWhere(search)].filter(Boolean);
+  const where = filters.length > 0 ? { AND: filters } : {};
+
+  const [total, organisations] = await Promise.all([
+    prisma.organisation.count({ where }),
+    prisma.organisation.findMany({
+      where,
+      select: organisationSelect,
+      orderBy: orderByFor(sort, order),
+      skip: (page - 1) * pageSize,
+      take: pageSize,
+    }),
+  ]);
+  return {
+    organisations: organisations.map(toPublicOrganisation),
+    pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) },
+  };
 }
 
 export async function getOrganisation(id) {
@@ -270,14 +456,17 @@ export async function getOrganisation(id) {
 
 /**
  * Drafts: any form field can change (null clears it).
- * Active organisations: name, subscription tier, features and isActive (deactivating blocks
+ * Active organisations: name, subscription tier, features, billing, shards and isActive (deactivating blocks
  * every user in it from signing in). The tenant URL and admin are fixed once provisioned.
  * Changing the tier without sending features resets features to the new tier's defaults.
  */
-export async function updateOrganisation(id, { name, slug, subscriptionTier, features, isActive, admin }) {
+export async function updateOrganisation(
+  id,
+  { name, slug, subscriptionTier, features, billingCycle, renewalDate, shardCount, isActive, admin },
+) {
   const existing = await prisma.organisation.findUnique({
     where: { id },
-    select: { id: true, status: true, subscriptionTier: true },
+    select: { id: true, status: true, subscriptionTier: true, billingCycle: true, renewalDate: true },
   });
   if (!existing) throw AppError.notFound('Organisation not found');
 
@@ -295,6 +484,8 @@ export async function updateOrganisation(id, { name, slug, subscriptionTier, fea
       slug,
       subscriptionTier,
       features: resolveFeatures({ features, subscriptionTier }, existing),
+      ...resolveBilling({ billingCycle, renewalDate }, existing, { live: false }),
+      shardCount,
       draftAdminName: admin?.name,
       draftAdminEmail: admin?.email,
     };
@@ -311,6 +502,8 @@ export async function updateOrganisation(id, { name, slug, subscriptionTier, fea
       name,
       subscriptionTier,
       features: resolveFeatures({ features, subscriptionTier }, existing),
+      ...resolveBilling({ billingCycle, renewalDate }, existing, { live: true }),
+      shardCount,
       isActive,
     };
   }

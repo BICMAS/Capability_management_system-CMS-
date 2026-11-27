@@ -110,17 +110,31 @@ describe('organisations (super admin)', () => {
 
   // A tiny in-memory organisations table, enough for create / draft / provision flows.
   let orgs;
-  const withCount = (org) => ({ ...org, _count: { users: org.users ?? 0 } });
+  // userTotal -> _count.users; setUpAdmins -> the admins who finished setup (see adminSetupSelect).
+  const withCount = ({ userTotal = 0, setUpAdmins = [], ...org }) => ({
+    ...org,
+    users: setUpAdmins,
+    _count: { users: userTotal },
+  });
+  const columnDefaults = {
+    reference: 'ACM-1234-A5',
+    features: [],
+    billingCycle: 'MONTHLY',
+    renewalDate: null,
+    shardCount: 1,
+  };
 
   function mockOrganisations() {
     orgs = new Map();
     prisma.organisation.findUnique.mockImplementation(async ({ where }) => {
-      const org = where.id ? orgs.get(where.id) : [...orgs.values()].find((o) => o.slug === where.slug);
+      const [field, value] = Object.entries(where)[0];
+      const org = field === 'id' ? orgs.get(value) : [...orgs.values()].find((o) => o[field] === value);
       return org ? withCount(org) : null;
     });
     prisma.organisation.create.mockImplementation(async ({ data }) => {
       const org = {
         id: ORG_ID,
+        ...columnDefaults,
         isActive: true,
         status: 'ACTIVE',
         slug: null,
@@ -154,7 +168,7 @@ describe('organisations (super admin)', () => {
     });
     prisma.role.create.mockResolvedValue(ADMIN_ROLE);
     prisma.user.create.mockImplementation(async ({ data }) => {
-      orgs.get(data.organisationId).users = 1;
+      orgs.get(data.organisationId).userTotal = 1;
       return {
         id: 'c0000000-0000-4000-8000-0000000000aa',
         ...data,
@@ -170,6 +184,7 @@ describe('organisations (super admin)', () => {
   function saveDraft(data) {
     const org = {
       id: ORG_ID,
+      ...columnDefaults,
       name: 'Acme Ltd',
       status: 'DRAFT',
       isActive: true,
@@ -197,9 +212,29 @@ describe('organisations (super admin)', () => {
       slug: 'acme-ltd',
       subscriptionTier: 'ENTERPRISE_PLUS',
       subscriptionTierLabel: 'Enterprise Plus',
-      status: 'active',
+      status: 'mfa_pending',
+      statusLabel: 'MFA Pending',
       userCount: 1,
+      initials: 'AL',
+      subscription: {
+        tier: 'ENTERPRISE_PLUS',
+        tierLabel: 'Enterprise Plus',
+        billingCycle: 'MONTHLY',
+        renewalDate: null,
+        renewalLabel: 'Monthly',
+      },
+      infrastructure: { shardCount: 1, activeShards: 1 },
     });
+    expect(res.body.organisation.reference).toMatch(/^AL-\d{4}-[A-Z]\d{1,2}$/);
+    expect(res.body.organisation.entitlements.map((e) => e.label)).toEqual([
+      'AI Coaching',
+      'L&D Library',
+      'Assessments',
+      'Talent Assessment',
+      'Reports',
+      'Multi-BU',
+      'SAML',
+    ]);
     expect(res.body.organisation.provisionedAt).toBeTruthy();
     expect(res.body.organisation).not.toHaveProperty('draftAdmin');
     expect(res.body.admin).toMatchObject({
@@ -353,7 +388,7 @@ describe('organisations (super admin)', () => {
     const res = await request(app).post(`/api/v1/organisations/${ORG_ID}/provision`).set(headers);
 
     expect(res.status).toBe(200);
-    expect(res.body.organisation).toMatchObject({ status: 'active', slug: 'acme', userCount: 1 });
+    expect(res.body.organisation).toMatchObject({ status: 'mfa_pending', slug: 'acme', userCount: 1 });
     expect(res.body.organisation).not.toHaveProperty('draftAdmin');
     expect(res.body.admin).toMatchObject({ email: 'boss@acme.com', firstName: 'Bo', lastName: 'Ss' });
     expect(orgs.get(ORG_ID)).toMatchObject({ draftAdminName: null, draftAdminEmail: null });
@@ -533,11 +568,167 @@ describe('organisations (super admin)', () => {
   it('filters the list by status', async () => {
     const headers = as('superAdmin');
     prisma.organisation.findMany.mockResolvedValue([]);
-    await request(app).get('/api/v1/organisations?status=suspended').set(headers);
-    expect(prisma.organisation.findMany.mock.calls[0][0].where).toEqual({
+    prisma.organisation.count.mockResolvedValue(0);
+    const whereFor = async (status) => {
+      prisma.organisation.findMany.mockClear();
+      const res = await request(app).get(`/api/v1/organisations?status=${status}`).set(headers);
+      expect(res.status).toBe(200);
+      return prisma.organisation.findMany.mock.calls[0][0].where.AND[0];
+    };
+    const setUpAdmin = { role: { isSystem: true }, passwordHash: { not: null } };
+
+    expect(await whereFor('suspended')).toEqual({ status: 'ACTIVE', isActive: false });
+    expect(await whereFor('draft')).toEqual({ status: 'DRAFT' });
+    expect(await whereFor('active')).toEqual({
       status: 'ACTIVE',
-      isActive: false,
+      isActive: true,
+      users: { some: setUpAdmin },
     });
+    expect(await whereFor('mfa_pending')).toEqual({
+      status: 'ACTIVE',
+      isActive: true,
+      users: { none: setUpAdmin },
+    });
+    expect((await request(app).get('/api/v1/organisations?status=nope').set(headers)).status).toBe(400);
+  });
+
+  it('searches by name, tenant ID, slug or UUID, and pages the results', async () => {
+    const headers = as('superAdmin');
+    mockOrganisations();
+    saveDraft({ status: 'ACTIVE', setUpAdmins: [{ id: 'x' }], userTotal: 4 });
+    prisma.organisation.findMany.mockImplementation(async () => [...orgs.values()].map(withCount));
+    prisma.organisation.count.mockResolvedValue(51);
+
+    const res = await request(app)
+      .get('/api/v1/organisations')
+      .query({ search: 'ID: FEE-8831-N31', page: 3, pageSize: 10 })
+      .set(headers);
+    expect(res.status).toBe(200);
+    expect(res.body.pagination).toEqual({ page: 3, pageSize: 10, total: 51, totalPages: 6 });
+    expect(res.body.organisations[0]).toMatchObject({
+      status: 'active',
+      userCount: 4,
+      reference: 'ACM-1234-A5',
+    });
+
+    const args = prisma.organisation.findMany.mock.calls[0][0];
+    expect(args).toMatchObject({ skip: 20, take: 10 });
+    expect(args.where.AND[0].OR).toEqual([
+      { name: { contains: 'FEE-8831-N31', mode: 'insensitive' } },
+      { reference: { contains: 'FEE-8831-N31', mode: 'insensitive' } },
+      { slug: { contains: 'FEE-8831-N31', mode: 'insensitive' } },
+    ]);
+
+    prisma.organisation.findMany.mockClear();
+    await request(app).get('/api/v1/organisations').query({ search: ORG_ID }).set(headers);
+    expect(prisma.organisation.findMany.mock.calls[0][0].where.AND[0].OR).toContainEqual({ id: ORG_ID });
+  });
+
+  it('sorts the list by a column', async () => {
+    const headers = as('superAdmin');
+    prisma.organisation.findMany.mockResolvedValue([]);
+    prisma.organisation.count.mockResolvedValue(0);
+    const orderFor = async (query) => {
+      prisma.organisation.findMany.mockClear();
+      await request(app).get('/api/v1/organisations').query(query).set(headers);
+      return prisma.organisation.findMany.mock.calls[0][0].orderBy;
+    };
+
+    expect((await orderFor({}))[0]).toEqual({ createdAt: 'desc' });
+    expect((await orderFor({ sort: 'name' }))[0]).toEqual({ name: 'asc' });
+    expect((await orderFor({ sort: 'name', order: 'desc' }))[0]).toEqual({ name: 'desc' });
+    expect((await orderFor({ sort: 'subscription' }))[0]).toEqual({
+      subscriptionTier: { sort: 'asc', nulls: 'last' },
+    });
+    expect((await orderFor({ sort: 'status' })).slice(0, 2)).toEqual([
+      { status: 'asc' },
+      { isActive: 'desc' },
+    ]);
+    expect((await request(app).get('/api/v1/organisations?sort=bogus').set(headers)).status).toBe(400);
+  });
+
+  it('shows an active tenant once an admin has finished setup, and suspended ones with no live shards', async () => {
+    const headers = as('superAdmin');
+    mockOrganisations();
+    saveDraft({ status: 'ACTIVE', setUpAdmins: [{ id: 'x' }], shardCount: 3 });
+    prisma.user.findMany.mockResolvedValue([]);
+
+    const active = await request(app).get(`/api/v1/organisations/${ORG_ID}`).set(headers);
+    expect(active.body.organisation).toMatchObject({
+      status: 'active',
+      statusLabel: 'Active',
+      infrastructure: { shardCount: 3, activeShards: 3 },
+    });
+
+    orgs.get(ORG_ID).isActive = false;
+    const suspended = await request(app).get(`/api/v1/organisations/${ORG_ID}`).set(headers);
+    expect(suspended.body.organisation).toMatchObject({
+      status: 'suspended',
+      infrastructure: { shardCount: 3, activeShards: 0 },
+    });
+  });
+
+  it('handles annual billing and renewal dates', async () => {
+    const headers = as('superAdmin');
+    mockOrganisations();
+
+    // Annual without a date on a live tenant: renews a year from today.
+    const created = await request(app)
+      .post('/api/v1/organisations')
+      .set(headers)
+      .send({ ...body, billingCycle: 'ANNUAL', shardCount: 3 });
+    expect(created.status).toBe(201);
+    const nextYear = new Date().getUTCFullYear() + 1;
+    expect(created.body.organisation.subscription.billingCycle).toBe('ANNUAL');
+    expect(created.body.organisation.subscription.renewalDate.startsWith(String(nextYear))).toBe(true);
+    expect(created.body.organisation.infrastructure).toEqual({ shardCount: 3, activeShards: 3 });
+
+    // Explicit date, shown as "12 Jan 2027".
+    const dated = await request(app)
+      .patch(`/api/v1/organisations/${ORG_ID}`)
+      .set(headers)
+      .send({ renewalDate: '2027-01-12' });
+    expect(dated.status).toBe(200);
+    expect(dated.body.organisation.subscription).toMatchObject({
+      renewalDate: '2027-01-12',
+      renewalLabel: '12 Jan 2027',
+    });
+
+    // Back to monthly clears the date; a date with monthly billing is rejected.
+    const monthly = await request(app)
+      .patch(`/api/v1/organisations/${ORG_ID}`)
+      .set(headers)
+      .send({ billingCycle: 'MONTHLY' });
+    expect(monthly.body.organisation.subscription).toMatchObject({
+      renewalDate: null,
+      renewalLabel: 'Monthly',
+    });
+    const bad = await request(app)
+      .patch(`/api/v1/organisations/${ORG_ID}`)
+      .set(headers)
+      .send({ renewalDate: '2027-01-12' });
+    expect(bad.status).toBe(400);
+    expect(
+      (
+        await request(app)
+          .patch(`/api/v1/organisations/${ORG_ID}`)
+          .set(headers)
+          .send({ renewalDate: '12/01/2027' })
+      ).status,
+    ).toBe(400);
+    expect(
+      (await request(app).patch(`/api/v1/organisations/${ORG_ID}`).set(headers).send({ shardCount: 0 }))
+        .status,
+    ).toBe(400);
+  });
+
+  it('gives an annual draft a renewal date when it is provisioned', async () => {
+    const headers = as('superAdmin');
+    mockOrganisations();
+    saveDraft({ billingCycle: 'ANNUAL' });
+    const res = await request(app).post(`/api/v1/organisations/${ORG_ID}/provision`).set(headers);
+    expect(res.status).toBe(200);
+    expect(res.body.organisation.subscription.renewalDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   });
 
   it('is closed to organisation users, even admins', async () => {

@@ -23,18 +23,31 @@ enum OrganisationStatus {
   ACTIVE
 }
 
+// How often the subscription renews. ANNUAL organisations have a renewal date.
+enum BillingCycle {
+  MONTHLY
+  ANNUAL
+}
+
 // A customer organisation (tenant). All organisational data is scoped to one.
 // Only super admins create organisations; each gets an "Organisation Admin" system role.
 model Organisation {
   id               String             @id @default(uuid()) @db.Uuid
   // Legal entity name, e.g. "Acme Corp".
   name             String
+  // Human-friendly tenant ID shown in the directory, e.g. "FEE-8831-N31". Never changes.
+  reference        String             @unique
   // Tenant URL slug (acme -> acme.bicmas.com). May be empty while the organisation is a draft.
   slug             String?            @unique
   subscriptionTier SubscriptionTier?  @map("subscription_tier")
   // Feature keys switched on for this tenant (catalogue in src/lib/subscriptionTiers.js).
   // Starts as the tier's defaults; super admins can add or remove features per customer.
   features         String[]           @default([])
+  billingCycle     BillingCycle       @default(MONTHLY) @map("billing_cycle")
+  // Next renewal for ANNUAL billing (null for MONTHLY, and for annual drafts until provisioned).
+  renewalDate      DateTime?          @map("renewal_date") @db.Date
+  // Database shards allocated to this tenant (shown as "Infrastructure").
+  shardCount       Int                @default(1) @map("shard_count")
   status           OrganisationStatus @default(ACTIVE)
   // Deactivating an active organisation blocks every user in it from signing in.
   isActive         Boolean            @default(true) @map("is_active")
@@ -47,6 +60,7 @@ model Organisation {
 
   users User[]
   roles Role[]
+  usage TenantUsage[]
 
   @@map("organisations")
 }
@@ -88,8 +102,8 @@ model User {
   createdAt      DateTime  @default(now()) @map("created_at")
   updatedAt      DateTime  @updatedAt @map("updated_at")
 
-  organisation   Organisation?       @relation(fields: [organisationId], references: [id], onDelete: Restrict)
-  role           Role?               @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  organisation   Organisation?        @relation(fields: [organisationId], references: [id], onDelete: Restrict)
+  role           Role?                @relation(fields: [roleId], references: [id], onDelete: Restrict)
   passwordTokens PasswordSetupToken[]
 
   @@index([organisationId])
@@ -111,4 +125,19 @@ model PasswordSetupToken {
 
   @@index([userId])
   @@map("password_setup_tokens")
+}
+
+// Authenticated API requests made by a tenant's users, counted per UTC hour.
+// Written in batches by src/lib/usageMeter.js; read by the super admin dashboard.
+model TenantUsage {
+  organisationId String   @map("organisation_id") @db.Uuid
+  // Start of the hour bucket (UTC).
+  periodStart    DateTime @map("period_start") @db.Timestamptz(3)
+  requestCount   Int      @default(0) @map("request_count")
+
+  organisation Organisation @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+
+  @@id([organisationId, periodStart])
+  @@index([periodStart])
+  @@map("tenant_usage_hourly")
 }

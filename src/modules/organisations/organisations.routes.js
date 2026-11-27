@@ -35,12 +35,14 @@ organisationRouter.get(
 // --- Create ---
 
 // "Provision Resources" on a new form.
-// POST /api/v1/organisations  { name, slug?, subscriptionTier, features?, admin: { name, email } }
+// POST /api/v1/organisations  { name, slug?, subscriptionTier, features?, billingCycle?, renewalDate?, shardCount?,
+//                               admin: { name, email } }
 //   -> 201 { organisation, admin, inviteSent }  (the admin is emailed a set-password link)
 organisationRouter.post('/', validate({ body: createOrganisationSchema }), controller.create);
 
 // "Save Draft" on a new form. Only name is required.
-// POST /api/v1/organisations/drafts  { name, slug?, subscriptionTier?, features?, admin?: { name?, email? } }
+// POST /api/v1/organisations/drafts  { name, slug?, subscriptionTier?, features?, billingCycle?, renewalDate?,
+//                                      shardCount?, admin?: { name?, email? } }
 //   -> 201 { organisation }  (status "draft", no users created)
 organisationRouter.post('/drafts', validate({ body: createDraftSchema }), controller.createDraft);
 
@@ -50,15 +52,20 @@ organisationRouter.post('/:id/provision', validate({ params: idParams }), contro
 
 // --- Read / update ---
 
-// GET /api/v1/organisations?status=draft|active|suspended -> { organisations }
+// GET /api/v1/organisations?search=&status=&sort=&order=&page=&pageSize=  (the tenant directory)
+//   search: name, tenant ID ("FEE-8831-N31"), slug or UUID
+//   status: draft | mfa_pending | active | suspended
+//   sort:   createdAt (default, newest first) | name | subscription | status;  order: asc | desc
+//   -> { organisations, pagination: { page, pageSize, total, totalPages } }
 organisationRouter.get('/', validate({ query: listQuery }), controller.list);
 
-// GET /api/v1/organisations/:id -> { organisation }  (includes its admins)
+// GET /api/v1/organisations/:id -> { organisation }  (same fields as the directory, plus its admins)
 organisationRouter.get('/:id', validate({ params: idParams }), controller.get);
 
 // PATCH /api/v1/organisations/:id
-//   draft:  { name?, slug?, subscriptionTier?, features?, admin?: { name?, email? } }  ("Save Draft" again)
-//   active: { name?, subscriptionTier?, features?, isActive? }
+//   draft:  { name?, slug?, subscriptionTier?, features?, billingCycle?, renewalDate?, shardCount?,
+//             admin?: { name?, email? } }  ("Save Draft" again)
+//   active: { name?, subscriptionTier?, features?, billingCycle?, renewalDate?, shardCount?, isActive? }
 //   features omitted + tier changed -> features reset to the new tier's defaults
 organisationRouter.patch(
   '/:id',
