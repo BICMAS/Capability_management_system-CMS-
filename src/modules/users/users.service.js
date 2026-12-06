@@ -95,6 +95,7 @@ export async function inviteUser(auth, { roleId, ...data }) {
       email: created.user.email,
       firstName: created.user.firstName,
       organisationName: created.user.organisation.name,
+      roleName: created.user.role?.name,
     },
     created.token,
   );
@@ -136,7 +137,12 @@ export async function resendInvite(auth, id) {
 
   const token = await prisma.$transaction((tx) => issuePasswordSetupToken(user.id, tx));
   const inviteSent = await sendInviteEmail(
-    { email: user.email, firstName: user.firstName, organisationName: user.organisation.name },
+    {
+      email: user.email,
+      firstName: user.firstName,
+      organisationName: user.organisation.name,
+      roleName: user.role?.name,
+    },
     token,
   );
   return { inviteSent };

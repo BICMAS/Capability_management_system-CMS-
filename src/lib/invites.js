@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 
 import { prisma } from './prisma.js';
 import { sendMail } from './mailer.js';
+import { organisationProvisionedEmail, userInviteEmail } from './emailTemplates.js';
 import { logger } from './logger.js';
 import { env } from '../config/env.js';
 
@@ -31,26 +32,50 @@ export async function issuePasswordSetupToken(userId, db = prisma) {
   return token;
 }
 
-/**
- * Emails the invite link. Returns false instead of throwing if sending fails, so the
- * account still exists and the invite can be resent.
- */
-export async function sendInviteEmail({ email, firstName, organisationName }, token) {
-  const link = `${env.APP_URL}/set-password?token=${encodeURIComponent(token)}`;
-  const text = [
-    `Hi ${firstName},`,
-    '',
-    `You have been invited to ${organisationName} on BICMAS.`,
-    `Set your password to activate your account: ${link}`,
-    '',
-    `This link expires in ${env.INVITE_TTL_HOURS} hours and can be used once.`,
-  ].join('\n');
+function setPasswordLink(token) {
+  return `${env.APP_URL}/set-password?token=${encodeURIComponent(token)}`;
+}
 
+/** Sends an email, returning false instead of throwing so the account stays and the invite can be resent. */
+async function deliver(to, message, kind) {
   try {
-    await sendMail({ to: email, subject: `You're invited to ${organisationName} on BICMAS`, text });
+    await sendMail({ to, ...message });
+    logger.info({ to, kind }, 'Email sent');
     return true;
   } catch (err) {
-    logger.error({ err, to: email }, 'Failed to send invite email');
+    logger.error({ err, to, kind }, 'Failed to send email');
     return false;
   }
+}
+
+/** Emails an invited organisation user their set-password link. */
+export function sendInviteEmail({ email, firstName, organisationName, roleName }, token) {
+  const message = userInviteEmail({
+    firstName,
+    organisationName,
+    roleName,
+    link: setPasswordLink(token),
+    ttlHours: env.INVITE_TTL_HOURS,
+  });
+  return deliver(email, message, 'user_invite');
+}
+
+/**
+ * Emails a newly provisioned organisation's admin: the organisation's details and their
+ * set-password link. `organisation` is the public organisation (see toPublicOrganisation).
+ */
+export function sendOrganisationProvisionedEmail({ email, firstName }, organisation, token) {
+  const message = organisationProvisionedEmail({
+    firstName,
+    organisation: {
+      name: organisation.name,
+      reference: organisation.reference,
+      slug: organisation.slug,
+      tierLabel: organisation.subscription?.tierLabel,
+      entitlements: organisation.entitlements?.map((e) => e.label),
+    },
+    link: setPasswordLink(token),
+    ttlHours: env.INVITE_TTL_HOURS,
+  });
+  return deliver(email, message, 'organisation_provisioned');
 }

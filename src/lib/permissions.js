@@ -10,6 +10,8 @@ export const PERMISSIONS = Object.freeze({
   'users.manage': 'Invite people, change their roles and deactivate them',
   'roles.view': 'See the organisation roles and their permissions',
   'roles.manage': 'Create, edit and delete organisation roles',
+  'structure.view': 'See the organisation structure: overview, departments and their health',
+  'structure.manage': 'Create, rename and delete departments',
 });
 
 export const PERMISSION_KEYS = Object.freeze(Object.keys(PERMISSIONS));

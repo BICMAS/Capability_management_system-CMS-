@@ -261,6 +261,13 @@ describe('organisations (super admin)', () => {
     expect(mail.to).toBe('boss@acme.com');
     const token = mail.text.match(/set-password\?token=([\w-]+)/)[1];
     expect(prisma.passwordSetupToken.create.mock.calls[0][0].data.tokenHash).toBe(hashToken(token));
+
+    // A branded "organisation is ready" email with the organisation's details and the same link.
+    expect(mail.subject).toBe('Acme Ltd is ready on BICMAS');
+    expect(mail.text).toContain(`Tenant ID: ${res.body.organisation.reference}`);
+    expect(mail.text).toContain('Plan: Enterprise Plus');
+    expect(mail.html).toContain(res.body.organisation.reference);
+    expect(mail.html).toContain(`set-password?token=${token}`);
   });
 
   it('uses the slug from the form when given', async () => {
@@ -841,6 +848,7 @@ describe('users', () => {
       roleId: VIEWER_ROLE.id,
     });
     expect(sendMail).toHaveBeenCalledWith(expect.objectContaining({ to: 'new@acme.com' }));
+    expect(sendMail.mock.calls[0][0].html).toContain('set-password?token=');
   });
 
   it('only lets org admins hand out the admin role', async () => {

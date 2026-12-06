@@ -14,7 +14,7 @@ import {
   statusOf,
   statusWhere,
 } from '../../lib/organisationStatus.js';
-import { issuePasswordSetupToken, sendInviteEmail } from '../../lib/invites.js';
+import { issuePasswordSetupToken, sendOrganisationProvisionedEmail } from '../../lib/invites.js';
 import { AppError } from '../../utils/AppError.js';
 import { isUniqueViolation } from '../../utils/prismaErrors.js';
 import { RESERVED_SLUGS, slugField } from './organisations.schemas.js';
@@ -221,8 +221,9 @@ async function createAdminAccount(tx, organisationId, admin) {
   return { user, token };
 }
 
-async function inviteAdmin(user, organisationName, token) {
-  return sendInviteEmail({ email: user.email, firstName: user.firstName, organisationName }, token);
+/** Emails the admin that their organisation is ready, with its details and their set-password link. */
+function inviteAdmin(user, publicOrganisation, token) {
+  return sendOrganisationProvisionedEmail(user, publicOrganisation, token);
 }
 
 /** "Provision Resources" on a new form: creates an active organisation and invites its admin. */
@@ -274,13 +275,15 @@ export async function createOrganisation({
     throw err;
   }
 
-  const inviteSent = await inviteAdmin(created.user, name, created.token);
-  const organisation = await prisma.organisation.findUnique({
-    where: { id: created.organisationId },
-    select: organisationSelect,
-  });
+  const organisation = toPublicOrganisation(
+    await prisma.organisation.findUnique({
+      where: { id: created.organisationId },
+      select: organisationSelect,
+    }),
+  );
+  const inviteSent = await inviteAdmin(created.user, organisation, created.token);
 
-  return { organisation: toPublicOrganisation(organisation), admin: toPublicAdmin(created.user), inviteSent };
+  return { organisation, admin: toPublicAdmin(created.user), inviteSent };
 }
 
 /** "Save Draft" on a new form: stores whatever has been filled in. No users are created. */
@@ -374,10 +377,12 @@ export async function provisionDraft(id) {
     throw err;
   }
 
-  const inviteSent = await inviteAdmin(created.user, draft.name, created.token);
-  const organisation = await prisma.organisation.findUnique({ where: { id }, select: organisationSelect });
+  const organisation = toPublicOrganisation(
+    await prisma.organisation.findUnique({ where: { id }, select: organisationSelect }),
+  );
+  const inviteSent = await inviteAdmin(created.user, organisation, created.token);
 
-  return { organisation: toPublicOrganisation(organisation), admin: toPublicAdmin(created.user), inviteSent };
+  return { organisation, admin: toPublicAdmin(created.user), inviteSent };
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -553,7 +558,7 @@ export async function checkSlugAvailability(rawSlug) {
 export async function resendAdminInvite(organisationId, userId) {
   const user = await prisma.user.findFirst({
     where: { id: userId, organisationId, role: { isSystem: true } },
-    select: { ...adminSelect, organisation: { select: { name: true } } },
+    select: { ...adminSelect, organisation: { select: organisationSelect } },
   });
   if (!user) throw AppError.notFound('Organisation admin not found');
   if (user.passwordHash) {
@@ -561,6 +566,6 @@ export async function resendAdminInvite(organisationId, userId) {
   }
 
   const token = await prisma.$transaction((tx) => issuePasswordSetupToken(user.id, tx));
-  const inviteSent = await inviteAdmin(user, user.organisation.name, token);
+  const inviteSent = await inviteAdmin(user, toPublicOrganisation(user.organisation), token);
   return { inviteSent };
 }

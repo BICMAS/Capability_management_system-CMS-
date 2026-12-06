@@ -28,6 +28,8 @@ Check it is running:
 
 [docs/curl.md](docs/curl.md) has a ready-to-paste curl command for every endpoint, plus a typical end-to-end run.
 
+For the organisation admin endpoints, `npm run seed:org-admin` creates a ready-to-use organisation and admin, and [docs/curl-org-admin.md](docs/curl-org-admin.md) walks through every endpoint with it.
+
 ## Public tenant lookup
 
 `GET /api/v1/tenants/:slug` needs no login. A tenant's login page at `<slug>.bicmas.com` uses it to check the tenant exists before showing the sign-in form.
@@ -106,7 +108,7 @@ There are two levels:
 - **Super admin** (platform). Belongs to no organisation. Creates and manages organisations. Created with `npm run user:create-super-admin`.
 - **Organisation users.** Each belongs to one organisation and has one role. Creating an organisation automatically creates its built-in **Organisation Admin** role (every permission, cannot be edited or deleted) and invites its first admin by email. The org admin then creates custom roles from the permission checklist and invites people into them.
 
-Permissions live in [`src/lib/permissions.js`](src/lib/permissions.js): `users.view`, `users.manage`, `roles.view`, `roles.manage`. Add new ones there as modules are built; Organisation Admins get them automatically.
+Permissions live in [`src/lib/permissions.js`](src/lib/permissions.js): `users.view`, `users.manage`, `roles.view`, `roles.manage`, `structure.view`, `structure.manage`. Add new ones there as modules are built; Organisation Admins get them automatically.
 
 Guard rails:
 
@@ -116,6 +118,24 @@ Guard rails:
 - A role still assigned to users cannot be deleted (`409 ROLE_IN_USE`).
 
 Invited users get an email with a single-use set-password link. Without `SMTP_URL` (local dev) the email, including the link, is written to the server log instead. If an email fails to send, the response has `"inviteSent": false` and the invite can be resent.
+
+#### Emails
+
+Every email is branded HTML with a plain-text version (templates in `src/lib/emailTemplates.js`):
+
+| When                                                        | Subject                                | Contains                                                                      |
+| ----------------------------------------------------------- | -------------------------------------- | ----------------------------------------------------------------------------- |
+| An organisation is provisioned (or its admin invite resent) | "Acme Ltd is ready on BICMAS"          | Organisation name, tenant ID, tenant URL, plan, features, set-password button |
+| An organisation admin invites someone (or resends)          | "You're invited to Acme Ltd on BICMAS" | Organisation, the role they were given, set-password button                   |
+
+Sending gives up after about 10–20 seconds if the SMTP server cannot be reached, so provisioning never hangs; the organisation is still created and the response says `"inviteSent": false`.
+
+To check the SMTP settings, sign in to the server and send yourself a test email (add `--provisioned` to get a sample "organisation is ready" email):
+
+```bash
+npm run mail:test -- you@example.com
+npm run mail:test -- you@example.com --provisioned
+```
 
 ### Super admin: `/api/v1/organisations`
 
@@ -242,18 +262,120 @@ curl -s "$API/platform/overview?months=5&limit=5" -H "Authorization: Bearer $TOK
 | `PATCH /users/:id`              | `users.manage` | `{ firstName?, lastName?, roleId?, isActive? }` | `{ user }`                                                    |
 | `POST /users/:id/resend-invite` | `users.manage` |                                                 | `{ inviteSent }`                                              |
 
+### Organisation structure: `/api/v1/org`
+
+The HR Admin's structure screens. Everything is scoped to the signed-in user's organisation; super admins get 403.
+
+| Endpoint                       | Permission         | Body                             | Response                                                        |
+| ------------------------------ | ------------------ | -------------------------------- | --------------------------------------------------------------- |
+| `GET /org/overview`            | `structure.view`   |                                  | the overview, below                                             |
+| `GET /org/departments?search=` | `structure.view`   |                                  | `{ departments }`, each with counts and health                  |
+| `GET /org/departments/export`  | `structure.view`   |                                  | CSV file download                                               |
+| `GET /org/departments/:id`     | `structure.view`   |                                  | `{ department }` with its job `roles`                           |
+| `POST /org/departments`        | `structure.manage` | `{ name, shortName?, isCore? }`  | `201 { department }`; `409 DEPARTMENT_EXISTS`                   |
+| `PATCH /org/departments/:id`   | `structure.manage` | `{ name?, shortName?, isCore? }` | `{ department }`                                                |
+| `DELETE /org/departments/:id`  | `structure.manage` |                                  | `204`; `409 DEPARTMENT_IN_USE` unless it has no roles or people |
+
+`name` is 2–80 characters and unique in the organisation, ignoring case. `shortName` (up to 20) is the chart label, e.g. "Finance" for "Finance & Accounting"; `label` in responses is `shortName` or else `name`.
+
+`GET /org/overview` returns what the overview screen shows:
+
+```json
+{
+  "generatedAt": "2026-12-04T10:00:00.000Z",
+  "totals": {
+    "departments": 12,
+    "roles": 148,
+    "approvedProfiles": 112,
+    "awaitingApproval": 36,
+    "draftProfiles": 0,
+    "workforce": 2450
+  },
+  "profileDistribution": [
+    {
+      "departmentId": "…",
+      "name": "Finance & Accounting",
+      "label": "Finance",
+      "approved": 6,
+      "pending": 9,
+      "draft": 3,
+      "total": 18
+    }
+  ],
+  "structureHealth": {
+    "approvedProfilesPercent": 75,
+    "employeeRoleMappingPercent": 92,
+    "mappedEmployees": 2254
+  }
+}
+```
+
+| Figure                       | How it is counted                                                                                     |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------- |
+| Total departments            | All departments                                                                                       |
+| Total defined roles          | Active job roles                                                                                      |
+| Approved / pending / draft   | Job role profile status: `approved` + `published` / `awaiting_review` / `draft` + `changes_requested` |
+| Total workforce              | Employees not removed                                                                                 |
+| Roles with approved profiles | approved ÷ roles                                                                                      |
+| Employee-role mapping        | employees whose mapping is `aligned` ÷ workforce                                                      |
+
+Percentages are rounded down, so 100% always means all. `profileDistribution` lists every department in name order, including empty ones. A department's `healthPercent` is the share of its roles with an approved profile, and `teamSize` counts its current employees.
+
+### Job roles: `/api/v1/job-roles`
+
+Positions in departments, each with a skills profile: the "Create New Role" form, the Roles Directory and the Build Role Skills Profile screen. Not to be confused with access roles at `/roles`. Same permissions as the structure screens.
+
+| Endpoint                                                                         | Permission         | Body                                                                                                             | Response                                                             |
+| -------------------------------------------------------------------------------- | ------------------ | ---------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| `GET /job-roles?search=&departmentId=&status=&includeInactive=true&sort=&order=` | `structure.view`   |                                                                                                                  | `{ jobRoles, summary }`                                              |
+| `GET /job-roles/:id`                                                             | `structure.view`   |                                                                                                                  | `{ jobRole }` with `jobDescription`, knowledge sources and `skills`  |
+| `POST /job-roles`                                                                | `structure.manage` | `{ title, departmentId, overview? }`                                                                             | `201 { jobRole }`; `409 JOB_ROLE_EXISTS`; `422 DEPARTMENT_NOT_FOUND` |
+| `PATCH /job-roles/:id`                                                           | `structure.manage` | `{ title?, departmentId?, overview?, jobDescription?, useInternalFramework?, useIndustryStandards?, isActive? }` | `{ jobRole }`                                                        |
+| `POST /job-roles/extract-text`                                                   | `structure.manage` | multipart `file` (PDF, DOCX, TXT, up to 10 MB)                                                                   | `{ fileName, characters, text }`; `415`, `413`, `422 NO_TEXT_FOUND`  |
+| `POST /job-roles/:id/profile/generate`                                           | `structure.manage` | same fields as PATCH (except `isActive`), all optional                                                           | `{ jobRole }`; `422`, `502`/`503` from the AI service                |
+| `DELETE /job-roles/:id`                                                          | `structure.manage` |                                                                                                                  | `204`; `409 JOB_ROLE_IN_USE` if employees were ever mapped to it     |
+
+- `title` is 2–120 characters and unique within its department, ignoring case. `overview` is the role objective (optional, up to 4000). `jobDescription` is up to 50,000 characters.
+- `status`: `not_profiled` (new roles), `draft`, `awaiting_review`, `changes_requested`, `approved`, `published`. `profile` says which overview bar the role counts in; `not_profiled` and `changes_requested` count as `draft`.
+- `coverage: { approved, total }` is the "Skill profile coverage" column: approved skills out of all skills in the profile.
+- `summary` holds the Roles Directory cards for all active roles, whatever the filters: `totalRoles`, `approvedProfiles` (approved + published), `awaitingReview`, `notProfiled`, plus `draft` and `changesRequested`.
+- `sort` is `title` (default), `department`, `employeeCount` or `updatedAt` ("Last updated"); `order` is `asc` (default) or `desc`. Lists hide deactivated roles unless `includeInactive=true`.
+- Upload JD: `extract-text` returns the file's text for the paste box. The file is not stored. Scanned PDFs have no text layer and return `422 NO_TEXT_FOUND`.
+- Generate & Review: saves the fields sent, then calls the AI service. It needs a job description or an objective (`422 PROFILE_INPUT_REQUIRED`) and at least one knowledge source (`422 KNOWLEDGE_SOURCE_REQUIRED`). On success the role's skills are replaced, the role becomes `draft` and `profileGeneratedAt` is set. If the AI service fails, the fields stay saved and the old skills are kept. Without `AI_SERVICE_URL` it returns `503 AI_UNAVAILABLE`.
+
+The AI service is called at `POST {AI_SERVICE_URL}{AI_PROFILE_GENERATE_PATH}` (default path `/v1/role-profiles/generate`), with `Authorization: Bearer {AI_SERVICE_KEY}` when set:
+
+```json
+{
+  "tenant_id": "…",
+  "role": {
+    "id": "…",
+    "title": "Cyber Security Analyst",
+    "department": "Information Technology",
+    "objective": "Monitors threat landscape…"
+  },
+  "job_description": "…",
+  "knowledge_sources": { "internal_framework": true, "industry_standards": true }
+}
+```
+
+It should answer `{ "skills": [{ "skill_id", "name", "category", "description", "required_level", "weight", "source" }] }` (`requirements` instead of `skills`, and `skill_name` instead of `name`, are accepted; only the name is required). The mapping is in `src/lib/aiService.js`, so a different contract from the AI developer only changes that file.
+
+Reviewing the generated skills (approve, edit, submit for review) and employees have no endpoints yet; they come with those screens.
+
 ## Scripts
 
-| Script                            | What it does                                          |
-| --------------------------------- | ----------------------------------------------------- |
-| `npm run dev`                     | Start with nodemon                                    |
-| `npm start`                       | Start without auto-restart                            |
-| `npm test` / `npm run test:watch` | Run the Vitest + Supertest suite (uses DATABASE_URL)  |
-| `npm run lint` / `npm run format` | ESLint / Prettier                                     |
-| `npm run db:migrate`              | Create and apply a new migration after editing schema |
-| `npm run db:deploy`               | Apply existing migrations (CI / production)           |
-| `npm run db:studio`               | Open Prisma Studio                                    |
-| `npm run user:create-super-admin` | Create or reset the platform super admin              |
+| Script                            | What it does                                           |
+| --------------------------------- | ------------------------------------------------------ |
+| `npm run dev`                     | Start with nodemon                                     |
+| `npm start`                       | Start without auto-restart                             |
+| `npm test` / `npm run test:watch` | Run the Vitest + Supertest suite (uses DATABASE_URL)   |
+| `npm run lint` / `npm run format` | ESLint / Prettier                                      |
+| `npm run db:migrate`              | Create and apply a new migration after editing schema  |
+| `npm run db:deploy`               | Apply existing migrations (CI / production)            |
+| `npm run db:studio`               | Open Prisma Studio                                     |
+| `npm run user:create-super-admin` | Create or reset the platform super admin               |
+| `npm run seed:org-admin`          | Seed Demo Corp with a fully registered org admin (dev) |
 
 ## Project structure
 
@@ -304,15 +426,17 @@ Unexpected errors return `500 INTERNAL_SERVER_ERROR` without leaking internals. 
 
 Set these variables on the API service (Railway > service > Variables):
 
-| Variable         | Value                                                                 |
-| ---------------- | --------------------------------------------------------------------- |
-| `DATABASE_URL`   | `${{Postgres.DATABASE_URL}}` (reference to the Postgres service)      |
-| `JWT_SECRET`     | A new random value, 32+ characters (not the one in your local `.env`) |
-| `NODE_ENV`       | `production`                                                          |
-| `SMTP_URL`       | Your SMTP server, e.g. `smtps://user:password@smtp.example.com:465`   |
-| `APP_URL`        | The web app's public URL (invite links point here)                    |
-| `MAIL_FROM`      | Optional; defaults to `BICMAS <no-reply@bicmasinstitute.com>`         |
-| `JWT_EXPIRES_IN` | Optional; defaults to `1h`                                            |
+| Variable         | Value                                                                                                                                  |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `DATABASE_URL`   | `${{Postgres.DATABASE_URL}}` (reference to the Postgres service)                                                                       |
+| `JWT_SECRET`     | A new random value, 32+ characters (not the one in your local `.env`)                                                                  |
+| `NODE_ENV`       | `production`                                                                                                                           |
+| `SMTP_URL`       | Your SMTP server, e.g. `smtps://user:password@smtp.example.com:465` (URL-encode special characters in the password, e.g. `@` as `%40`) |
+| `APP_URL`        | The web app's public URL (invite links point here)                                                                                     |
+| `MAIL_FROM`      | Optional; defaults to `BICMAS <no-reply@bicmasinstitute.com>`                                                                          |
+| `JWT_EXPIRES_IN` | Optional; defaults to `1h`                                                                                                             |
+
+Railway only allows outbound SMTP on its Pro plan; on lower plans connections to SMTP ports time out and every email fails (`"inviteSent": false`). After setting `SMTP_URL`, run `npm run mail:test -- you@example.com` in the Railway service shell (or `railway run npm run mail:test -- you@example.com`) to confirm delivery.
 
 Railway sets `PORT` itself. In production the app refuses to start without `DATABASE_URL`, `JWT_SECRET` and `SMTP_URL`, and the error lists what is missing.
 

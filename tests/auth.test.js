@@ -19,6 +19,7 @@ const { hashPassword, verifyPassword } = await import('../src/lib/password.js');
 const { hashToken } = await import('../src/lib/invites.js');
 const { signAccessToken } = await import('../src/lib/jwt.js');
 const { authenticate, requirePermission, requireSuperAdmin } = await import('../src/middleware/auth.js');
+const { PERMISSION_KEYS } = await import('../src/lib/permissions.js');
 
 const app = createApp();
 const PASSWORD = 'correct-horse-battery-staple';
@@ -83,7 +84,8 @@ describe('POST /api/v1/auth/login', () => {
     prisma.user.findUnique.mockResolvedValueOnce({ ...user, role: { ...user.role, isSystem: true } });
     prisma.user.update.mockResolvedValueOnce({ ...user, role: { ...user.role, isSystem: true } });
     const res = await request(app).post('/api/v1/auth/login').send({ email: user.email, password: PASSWORD });
-    expect(res.body.user.permissions).toEqual(['users.view', 'users.manage', 'roles.view', 'roles.manage']);
+    expect(res.body.user.permissions).toEqual(PERMISSION_KEYS);
+    expect(res.body.user.permissions).toContain('structure.manage');
   });
 
   it('signs in a super admin, who has no organisation or role', async () => {

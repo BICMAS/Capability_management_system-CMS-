@@ -15,6 +15,13 @@ const envSchema = z
     SMTP_URL: z.string().url().optional(),
     MAIL_FROM: z.string().default('BICMAS <no-reply@bicmasinstitute.com>'),
     INVITE_TTL_HOURS: z.coerce.number().int().positive().default(72),
+    // AI service that generates role skills profiles. When unset, "Generate & Review" returns 503.
+    AI_SERVICE_URL: z.string().url().optional(),
+    // Path of its profile generation endpoint, appended to AI_SERVICE_URL.
+    AI_PROFILE_GENERATE_PATH: z.string().startsWith('/').default('/v1/role-profiles/generate'),
+    // Sent as "Authorization: Bearer <key>" when set.
+    AI_SERVICE_KEY: z.string().optional(),
+    AI_TIMEOUT_MS: z.coerce.number().int().positive().default(120000),
   })
   .refine((e) => e.NODE_ENV !== 'production' || e.SMTP_URL, {
     path: ['SMTP_URL'],
