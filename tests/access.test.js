@@ -319,6 +319,24 @@ describe('organisations (super admin)', () => {
     expect(res.body.inviteSent).toBe(false);
   });
 
+  it('resends the admin invite and returns the link, even when the email fails', async () => {
+    const headers = as('superAdmin');
+    const adminId = 'c0000000-0000-4000-8000-000000000009';
+    prisma.user.findFirst.mockResolvedValue(userRow({ id: adminId, email: 'boss@acme.com' }));
+    sendMail.mockRejectedValueOnce(new Error('SMTP down'));
+    const res = await request(app)
+      .post(`/api/v1/organisations/${ORG_ID}/admins/${adminId}/resend-invite`)
+      .set(headers);
+    expect(res.status).toBe(200);
+    expect(res.body.inviteSent).toBe(false);
+    const token = new URL(res.body.inviteUrl).searchParams.get('token');
+    expect(res.body.inviteUrl).toMatch(/\/set-password\?token=/);
+    // The returned link is the one just issued: its hash is what was stored.
+    expect(prisma.passwordSetupToken.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ userId: adminId, tokenHash: hashToken(token) }),
+    });
+  });
+
   it('rejects an admin email that is already registered', async () => {
     const headers = as('superAdmin');
     mockOrganisations();
