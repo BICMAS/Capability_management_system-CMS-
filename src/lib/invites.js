@@ -31,12 +31,17 @@ export async function issuePasswordSetupToken(userId, db = prisma) {
   return token;
 }
 
+/** The set-password link a token opens, e.g. `https://app.example.com/set-password?token=...`. */
+export function inviteLink(token) {
+  return `${env.APP_URL}/set-password?token=${encodeURIComponent(token)}`;
+}
+
 /**
  * Emails the invite link. Returns false instead of throwing if sending fails, so the
  * account still exists and the invite can be resent.
  */
 export async function sendInviteEmail({ email, firstName, organisationName }, token) {
-  const link = `${env.APP_URL}/set-password?token=${encodeURIComponent(token)}`;
+  const link = inviteLink(token);
   const text = [
     `Hi ${firstName},`,
     '',
