@@ -37,21 +37,8 @@ export function inviteLink(token) {
   return `${env.APP_URL}/set-password?token=${encodeURIComponent(token)}`;
 }
 
-/**
- * Emails the invite link. Returns false instead of throwing if sending fails, so the
- * account still exists and the invite can be resent.
- */
-export async function sendInviteEmail({ email, firstName, organisationName }, token) {
-  const link = `${env.APP_URL}/set-password?token=${encodeURIComponent(token)}`;
-  const text = [
-    `Hi ${firstName},`,
-    '',
-    `You have been invited to ${organisationName} on BICMAS.`,
-    `Set your password to activate your account: ${link}`,
-    '',
-    `This link expires in ${env.INVITE_TTL_HOURS} hours and can be used once.`,
-  ].join('\n');
-
+/** Sends an email, returning false instead of throwing so the account stays and the invite can be resent. */
+async function deliver(to, message, kind) {
   try {
     await sendMail({ to, ...message });
     logger.info({ to, kind }, 'Email sent');
@@ -68,7 +55,7 @@ export function sendInviteEmail({ email, firstName, organisationName, roleName }
     firstName,
     organisationName,
     roleName,
-    link: setPasswordLink(token),
+    link: inviteLink(token),
     ttlHours: env.INVITE_TTL_HOURS,
   });
   return deliver(email, message, 'user_invite');
@@ -88,7 +75,7 @@ export function sendOrganisationProvisionedEmail({ email, firstName }, organisat
       tierLabel: organisation.subscription?.tierLabel,
       entitlements: organisation.entitlements?.map((e) => e.label),
     },
-    link: setPasswordLink(token),
+    link: inviteLink(token),
     ttlHours: env.INVITE_TTL_HOURS,
   });
   return deliver(email, message, 'organisation_provisioned');

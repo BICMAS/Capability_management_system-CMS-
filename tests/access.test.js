@@ -329,7 +329,22 @@ describe('organisations (super admin)', () => {
   it('resends the admin invite and returns the link, even when the email fails', async () => {
     const headers = as('superAdmin');
     const adminId = 'c0000000-0000-4000-8000-000000000009';
-    prisma.user.findFirst.mockResolvedValue(userRow({ id: adminId, email: 'boss@acme.com' }));
+    prisma.user.findFirst.mockResolvedValue(
+      userRow({
+        id: adminId,
+        email: 'boss@acme.com',
+        organisation: withCount({
+          id: ORG_ID,
+          ...columnDefaults,
+          name: 'Acme Ltd',
+          slug: 'acme',
+          isActive: true,
+          status: 'ACTIVE',
+          subscriptionTier: 'ENTERPRISE_PLUS',
+          userTotal: 1,
+        }),
+      }),
+    );
     sendMail.mockRejectedValueOnce(new Error('SMTP down'));
     const res = await request(app)
       .post(`/api/v1/organisations/${ORG_ID}/admins/${adminId}/resend-invite`)
