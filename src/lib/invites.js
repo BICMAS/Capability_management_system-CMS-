@@ -54,7 +54,7 @@ export function sendInviteEmail({ email, firstName, organisationName, roleName }
     firstName,
     organisationName,
     roleName,
-    link: setPasswordLink(token),
+    link: inviteLink(token),
     ttlHours: env.INVITE_TTL_HOURS,
   });
   return deliver(email, message, 'user_invite');
@@ -74,7 +74,7 @@ export function sendOrganisationProvisionedEmail({ email, firstName }, organisat
       tierLabel: organisation.subscription?.tierLabel,
       entitlements: organisation.entitlements?.map((e) => e.label),
     },
-    link: setPasswordLink(token),
+    link: inviteLink(token),
     ttlHours: env.INVITE_TTL_HOURS,
   });
   return deliver(email, message, 'organisation_provisioned');
