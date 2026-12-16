@@ -11,6 +11,9 @@
  * Response we accept: { skills: [...] } or { requirements: [...] }, each item
  *   { skill_id?, name | skill_name, category?, description?, required_level?, weight?, source? }
  *
+ * It is called with the signed-in user's own token: the AI service checks it against our
+ * GET /api/v1/auth/me, so it knows who is asking and for which organisation.
+ *
  * If the AI service settles on a different shape, only this file needs to change.
  */
 import { z } from 'zod';
@@ -56,9 +59,18 @@ export const aiProfileGenerationEnabled = Boolean(env.AI_SERVICE_URL);
  * Asks the AI service for a skills profile. Returns
  * [{ skillRef, name, category, description, requiredLevel, weight, source }].
  */
-export async function generateRoleProfile({ organisationId, role, jobDescription, sources, requestId }) {
+export async function generateRoleProfile({
+  organisationId,
+  role,
+  jobDescription,
+  sources,
+  requestId,
+  accessToken,
+}) {
   if (!env.AI_SERVICE_URL) throw unavailable();
   const url = new URL(`${env.AI_SERVICE_URL.replace(/\/+$/, '')}${env.AI_PROFILE_GENERATE_PATH}`);
+
+  const bearer = accessToken ?? env.AI_SERVICE_KEY;
 
   let response;
   try {
@@ -67,7 +79,7 @@ export async function generateRoleProfile({ organisationId, role, jobDescription
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
-        ...(env.AI_SERVICE_KEY && { Authorization: `Bearer ${env.AI_SERVICE_KEY}` }),
+        ...(bearer && { Authorization: `Bearer ${bearer}` }),
         ...(requestId && { 'X-Request-Id': requestId }),
       },
       body: JSON.stringify({

@@ -69,6 +69,7 @@ describe('POST /api/v1/auth/login', () => {
       role: { id: user.role.id, name: 'HR', isSystem: false },
       // Unknown permission strings stored on a role are ignored.
       permissions: ['users.view'],
+      employeeId: null,
     });
     expect(res.body.user.organisation).toEqual({ id: ORG_ID, name: 'Acme', slug: 'acme' });
     expect(res.body.user).not.toHaveProperty('passwordHash');
@@ -78,6 +79,18 @@ describe('POST /api/v1/auth/login', () => {
     expect(prisma.user.update).toHaveBeenCalledWith(
       expect.objectContaining({ data: { lastLoginAt: expect.any(Date) } }),
     );
+  });
+
+  it('returns the linked employee record, unless the employee was removed', async () => {
+    const signIn = async (employee) => {
+      prisma.user.update.mockResolvedValueOnce({ ...user, employee });
+      const res = await request(app)
+        .post('/api/v1/auth/login')
+        .send({ email: user.email, password: PASSWORD });
+      return res.body.user.employeeId;
+    };
+    expect(await signIn({ id: 'emp-1', removedAt: null })).toBe('emp-1');
+    expect(await signIn({ id: 'emp-1', removedAt: new Date() })).toBeNull();
   });
 
   it('gives an organisation admin every permission', async () => {

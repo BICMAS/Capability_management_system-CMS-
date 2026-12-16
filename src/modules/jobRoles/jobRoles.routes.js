@@ -12,7 +12,15 @@ import {
   generateProfileSchema,
   listJobRolesQuery,
 } from './jobRoles.schemas.js';
+import {
+  skillParams,
+  addSkillSchema,
+  updateSkillSchema,
+  approveSkillsSchema,
+  requestChangesSchema,
+} from './profileReview.schemas.js';
 import * as controller from './jobRoles.controller.js';
+import * as reviewController from './profileReview.controller.js';
 
 // Job roles (positions) in the organisation's departments. Not the access roles at /roles.
 export const jobRoleRouter = Router();
@@ -42,6 +50,9 @@ jobRoleRouter.get('/', canView, validate({ query: listJobRolesQuery }), controll
 // POST /api/v1/job-roles/extract-text  multipart "file" (PDF, DOCX, TXT) -> { fileName, characters, text }
 jobRoleRouter.post('/extract-text', canManage, singleDocument, controller.extractText);
 
+// GET /api/v1/job-roles/levels -> { levels: [{ level, label, description }], categories }
+jobRoleRouter.get('/levels', canView, reviewController.levels);
+
 // GET /api/v1/job-roles/:id -> { jobRole }  (with job description, knowledge sources and skills)
 jobRoleRouter.get('/:id', canView, validate({ params: idParams }), controller.getJobRole);
 
@@ -67,3 +78,64 @@ jobRoleRouter.post(
 
 // DELETE /api/v1/job-roles/:id -> 204  (409 JOB_ROLE_IN_USE if employees were ever mapped to it)
 jobRoleRouter.delete('/:id', canManage, validate({ params: idParams }), controller.deleteJobRole);
+
+// ---------------------------------------------------------------------------------------------
+// Skills profile review. Editing needs structure.manage; approving needs profiles.approve.
+// Editing is allowed while the profile is not profiled, a draft or sent back (else 409 PROFILE_LOCKED).
+// Every response is { jobRole } with its skills.
+// ---------------------------------------------------------------------------------------------
+const canApprove = requirePermission('profiles.approve');
+
+// POST /api/v1/job-roles/:id/skills  { name, category, requiredLevel, description?, weight?, isApproved? }
+jobRoleRouter.post(
+  '/:id/skills',
+  canManage,
+  validate({ params: idParams, body: addSkillSchema }),
+  reviewController.addSkill,
+);
+
+// PUT /api/v1/job-roles/:id/skills/approval  { skillIds?, isApproved? }  (no skillIds = every skill)
+jobRoleRouter.put(
+  '/:id/skills/approval',
+  canManage,
+  validate({ params: idParams, body: approveSkillsSchema }),
+  reviewController.approveSkills,
+);
+
+// PATCH /api/v1/job-roles/:id/skills/:skillId  { name?, category?, description?, requiredLevel?, weight?, isApproved? }
+jobRoleRouter.patch(
+  '/:id/skills/:skillId',
+  canManage,
+  validate({ params: skillParams, body: updateSkillSchema }),
+  reviewController.updateSkill,
+);
+
+// DELETE /api/v1/job-roles/:id/skills/:skillId
+jobRoleRouter.delete(
+  '/:id/skills/:skillId',
+  canManage,
+  validate({ params: skillParams }),
+  reviewController.deleteSkill,
+);
+
+// POST /api/v1/job-roles/:id/profile/submit  -> awaiting_review (every skill accepted, with a level)
+jobRoleRouter.post('/:id/profile/submit', canManage, validate({ params: idParams }), reviewController.submit);
+
+// POST /api/v1/job-roles/:id/profile/approve  -> published
+jobRoleRouter.post(
+  '/:id/profile/approve',
+  canApprove,
+  validate({ params: idParams }),
+  reviewController.approve,
+);
+
+// POST /api/v1/job-roles/:id/profile/request-changes  { note }  -> changes_requested
+jobRoleRouter.post(
+  '/:id/profile/request-changes',
+  canApprove,
+  validate({ params: idParams, body: requestChangesSchema }),
+  reviewController.requestChanges,
+);
+
+// POST /api/v1/job-roles/:id/profile/reopen  -> draft (to edit a submitted or published profile)
+jobRoleRouter.post('/:id/profile/reopen', canManage, validate({ params: idParams }), reviewController.reopen);

@@ -19,9 +19,20 @@ const envSchema = z
     AI_SERVICE_URL: z.string().url().optional(),
     // Path of its profile generation endpoint, appended to AI_SERVICE_URL.
     AI_PROFILE_GENERATE_PATH: z.string().startsWith('/').default('/v1/role-profiles/generate'),
-    // Sent as "Authorization: Bearer <key>" when set.
+    // Only used when a call has no user token; the AI service expects the signed-in user's token.
     AI_SERVICE_KEY: z.string().optional(),
     AI_TIMEOUT_MS: z.coerce.number().int().positive().default(120000),
+    // HeyGen LiveAvatar video avatar. When the key is unset, POST /avatar/sessions returns 503.
+    LIVEAVATAR_API_KEY: z.string().optional(),
+    LIVEAVATAR_AVATAR_ID: z.string().optional(),
+    LIVEAVATAR_URL: z.string().url().default('https://api.liveavatar.com'),
+    // Free test sessions of about a minute with HeyGen's test avatar.
+    LIVEAVATAR_SANDBOX: z
+      .enum(['true', 'false'])
+      .default('false')
+      .transform((v) => v === 'true'),
+    // Video minutes each person may start per calendar month (UTC).
+    AVATAR_MONTHLY_MINUTES: z.coerce.number().int().min(0).default(120),
   })
   .refine((e) => e.NODE_ENV !== 'production' || e.SMTP_URL, {
     path: ['SMTP_URL'],

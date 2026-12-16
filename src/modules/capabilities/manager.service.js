@@ -1,0 +1,186 @@
+/**
+ * Manager Hub: a team lead's view of their direct reports (employees whose manager is the
+ * signed-in user's employee record).
+ */
+import { prisma } from '../../lib/prisma.js';
+import { AppError } from '../../utils/AppError.js';
+import { employeeForUser, recordLevels, teamSkillGaps, withCapabilities } from './capabilities.service.js';
+
+const memberSelect = {
+  id: true,
+  employeeCode: true,
+  fullName: true,
+  email: true,
+  jobRoleId: true,
+  mappingStatus: true,
+  jobRole: { select: { id: true, title: true } },
+  department: { select: { id: true, name: true } },
+};
+
+async function managerOf(auth) {
+  return employeeForUser(auth, {
+    id: true,
+    fullName: true,
+    department: { select: { id: true, name: true } },
+  });
+}
+
+async function directReports(organisationId, managerId) {
+  return prisma.employee.findMany({
+    where: { organisationId, managerId, removedAt: null },
+    select: memberSelect,
+    orderBy: { fullName: 'asc' },
+  });
+}
+
+async function assessedTeam(auth) {
+  const manager = await managerOf(auth);
+  const members = await withCapabilities(await directReports(auth.organisationId, manager.id));
+  return { manager, members };
+}
+
+function teamInfo(manager) {
+  return {
+    managerEmployeeId: manager.id,
+    managerName: manager.fullName,
+    // "IT Infrastructure Team": the manager's department.
+    name: manager.department?.name ?? null,
+    department: manager.department,
+  };
+}
+
+function toPublicMember({ jobRoleId: _jobRoleId, skills: _skills, ...member }) {
+  return member;
+}
+
+/** The Team Dashboard: cards, Manager Action Centre, critical skill gaps and pending verification. */
+export async function getTeamOverview(auth, { gapLimit = 5 } = {}) {
+  const { manager, members } = await assessedTeam(auth);
+
+  const withResults = members.filter((m) => m.summary.score !== null);
+  const pending = members
+    .filter((m) => m.summary.pendingVerification > 0)
+    .sort((a, b) => b.summary.lastSubmittedAt - a.summary.lastSubmittedAt);
+  const awaitingAssessment = members.filter((m) => m.summary.notAssessed > 0);
+  const gaps = teamSkillGaps(members);
+
+  return {
+    team: teamInfo(manager),
+    cards: {
+      teamSize: members.length,
+      averageCapabilityScore: {
+        percent: withResults.length
+          ? Math.round(withResults.reduce((sum, m) => sum + m.summary.score, 0) / withResults.length)
+          : null,
+        employeesWithResults: withResults.length,
+      },
+      pendingVerification: pending.length,
+      // Needs assessment cycles, which do not exist yet.
+      skillsImproved: { value: null, available: false },
+    },
+    actions: [
+      {
+        key: 'complete_assessments',
+        label: 'Complete assessments',
+        pending: awaitingAssessment.length,
+        available: true,
+      },
+      { key: 'verify_capabilities', label: 'Verify capabilities', pending: pending.length, available: true },
+      { key: 'review_development_plans', label: 'Review development plans', pending: null, available: false },
+      { key: 'follow_up_learning', label: 'Follow up on learning', pending: null, available: false },
+    ],
+    skillGaps: {
+      total: gaps.length,
+      items: gapLimit === 'all' ? gaps : gaps.slice(0, gapLimit),
+    },
+    pendingVerification: {
+      count: pending.length,
+      employees: pending.map((m) => ({
+        employeeId: m.id,
+        fullName: m.fullName,
+        jobRole: m.jobRole,
+        skillsToDecide: m.summary.pendingVerification,
+        submittedAt: m.summary.lastSubmittedAt,
+      })),
+    },
+  };
+}
+
+/** Direct reports with their capability summary (the Team Size card). */
+export async function listTeam(auth) {
+  const { manager, members } = await assessedTeam(auth);
+  return { team: teamInfo(manager), members: members.map(toPublicMember) };
+}
+
+/** Full gap analysis. */
+export async function getSkillGaps(auth) {
+  const { members } = await assessedTeam(auth);
+  return { skillGaps: teamSkillGaps(members) };
+}
+
+async function directReport(auth, employeeId) {
+  const manager = await managerOf(auth);
+  const employee = await prisma.employee.findFirst({
+    where: { id: employeeId, organisationId: auth.organisationId, managerId: manager.id, removedAt: null },
+    select: memberSelect,
+  });
+  // Not one of the manager's reports: indistinguishable from not existing.
+  if (!employee) throw AppError.notFound('Team member not found');
+  return employee;
+}
+
+/** One report's skills: required, self-assessed and verified levels (to verify or assess). */
+export async function getMemberCapabilities(auth, employeeId) {
+  const [member] = await withCapabilities([await directReport(auth, employeeId)]);
+  const { jobRoleId: _jobRoleId, ...rest } = member;
+  return rest;
+}
+
+/** The manager's decisions: verified levels for some of the report's skills. */
+export async function verifyMemberCapabilities(auth, employeeId, decisions) {
+  const employee = await directReport(auth, employeeId);
+  await recordLevels({
+    organisationId: auth.organisationId,
+    employee,
+    entries: decisions.map((d) => ({ skillKey: d.skillKey, level: d.verifiedLevel })),
+    kind: 'verified',
+    verifiedById: auth.userId,
+  });
+  return getMemberCapabilities(auth, employeeId);
+}
+
+function csvCell(value) {
+  const text = String(value ?? '');
+  const safe = /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+  return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+}
+
+/** Export Team Report: one row per direct report. */
+export async function exportTeamCsv(auth) {
+  const { members } = await assessedTeam(auth);
+  const header = [
+    'employee_code',
+    'name',
+    'email',
+    'job_role',
+    'capability_score_percent',
+    'skills_required',
+    'skills_verified',
+    'pending_verification',
+    'not_assessed',
+    'skills_with_gaps',
+  ];
+  const rows = members.map((m) => [
+    m.employeeCode,
+    m.fullName,
+    m.email,
+    m.jobRole?.title,
+    m.summary.score,
+    m.summary.skillsRequired,
+    m.summary.skillsVerified,
+    m.summary.pendingVerification,
+    m.summary.notAssessed,
+    m.skills.filter((s) => s.gap > 0).length,
+  ]);
+  return [header, ...rows].map((row) => row.map(csvCell).join(',')).join('\r\n') + '\r\n';
+}

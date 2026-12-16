@@ -76,9 +76,7 @@ organisationRouter.patch(
 // DELETE /api/v1/organisations/:id -> 204  (drafts only)
 organisationRouter.delete('/:id', validate({ params: idParams }), controller.removeDraft);
 
-// POST /api/v1/organisations/:id/admins/:userId/resend-invite -> { inviteSent, inviteUrl }
-//   A fresh set-password link (earlier ones stop working), emailed and also returned, so it can be
-//   copied and passed on when email is not arriving.
+// POST /api/v1/organisations/:id/admins/:userId/resend-invite -> { inviteSent }
 organisationRouter.post(
   '/:id/admins/:userId/resend-invite',
   validate({ params: adminParams }),

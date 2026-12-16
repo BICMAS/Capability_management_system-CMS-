@@ -22,6 +22,7 @@ const userSelect = {
     select: { id: true, name: true, slug: true, isActive: true, subscriptionTier: true, features: true },
   },
   role: { select: { id: true, name: true, isSystem: true, permissions: true } },
+  employee: { select: { id: true, removedAt: true } },
 };
 
 /** Shapes a user record for API responses (never includes the password hash). */
@@ -45,6 +46,8 @@ export function toPublicUser(user) {
       : null,
     role: user.role ? { id: user.role.id, name: user.role.name, isSystem: user.role.isSystem } : null,
     permissions: effectivePermissions(user.role),
+    // The employee record this account belongs to (null if none): who the AI service is coaching.
+    employeeId: user.employee && !user.employee.removedAt ? user.employee.id : null,
   };
 }
 

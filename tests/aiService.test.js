@@ -79,6 +79,12 @@ describe('generateRoleProfile', () => {
     ]);
   });
 
+  it("sends the signed-in user's token in place of the service key", async () => {
+    const fetchMock = stubFetch(json({ skills: [{ name: 'Risk management' }] }));
+    await generateRoleProfile({ ...call, accessToken: 'user-token' });
+    expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe('Bearer user-token');
+  });
+
   it('accepts "requirements" instead of "skills"', async () => {
     stubFetch(json({ requirements: [{ skill_id: 7, name: 'Risk management' }] }));
     const [skill] = await generateRoleProfile(call);

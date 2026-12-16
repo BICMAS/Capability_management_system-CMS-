@@ -423,6 +423,8 @@ describe('POST /api/v1/job-roles/:id/profile/generate', () => {
         },
         jobDescription: 'Responsible for SOC monitoring.',
         sources: { internalFramework: true, industryStandards: true },
+        // The user's own token is passed on, so the AI service knows who is asking.
+        accessToken: expect.stringMatching(/^eyJ/),
       }),
     );
     expect(prisma.jobRoleSkill.deleteMany).toHaveBeenCalledWith({ where: { jobRoleId: ROLE } });

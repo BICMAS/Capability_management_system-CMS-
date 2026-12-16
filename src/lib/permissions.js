@@ -12,6 +12,12 @@ export const PERMISSIONS = Object.freeze({
   'roles.manage': 'Create, edit and delete organisation roles',
   'structure.view': 'See the organisation structure: overview, departments and their health',
   'structure.manage': 'Create, rename and delete departments',
+  'profiles.approve': 'Approve job role skills profiles, or send them back for changes',
+  'employees.view': 'See employees, their job roles, managers and pending changes',
+  'employees.manage': 'Add, import, edit and remove employees (or submit these changes for approval)',
+  'employees.approve': 'Approve or reject employee changes submitted by someone else',
+  'assessments.view': 'See every capability assessment in the organisation',
+  'assessments.manage': 'Run assessment cycles: schedule, activate and close them',
 });
 
 export const PERMISSION_KEYS = Object.freeze(Object.keys(PERMISSIONS));

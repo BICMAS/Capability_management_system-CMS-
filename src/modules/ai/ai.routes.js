@@ -1,0 +1,57 @@
+import { Router } from 'express';
+
+import { validate } from '../../middleware/validate.js';
+import { authenticate, requireFeature, requirePermission } from '../../middleware/auth.js';
+import { AppError } from '../../utils/AppError.js';
+import { idParams, orgUnitsQuery, profileQuery } from './ai.schemas.js';
+import * as controller from './ai.controller.js';
+
+/**
+ * Read-only data for the AI service, mounted at /api/ai/v1 (not under /api/v1, where /roles already
+ * means access roles). The BE-xxx numbers are the AI service's names for these endpoints.
+ */
+export const aiRouter = Router();
+
+aiRouter.use(authenticate);
+aiRouter.use((req, res, next) => {
+  // Answers depend on who is asking: the AI service must not cache them across a tenant.
+  res.set('Cache-Control', 'private, no-store');
+  res.set('X-API-Version', '1');
+  // Super admins sit above all organisations, so there is no tenant to read.
+  return next(req.auth.organisationId ? undefined : AppError.forbidden());
+});
+
+// BE-004  GET /api/ai/v1/me
+aiRouter.get('/me', controller.me);
+
+// BE-010  GET /api/ai/v1/employees/:id
+aiRouter.get('/employees/:id', validate({ params: idParams }), controller.employee);
+
+// BE-030  GET /api/ai/v1/employees/:id/capabilities  (capability levels are part of the assessments feature)
+aiRouter.get(
+  '/employees/:id/capabilities',
+  requireFeature('assessments'),
+  validate({ params: idParams }),
+  controller.employeeCapabilities,
+);
+
+// BE-011  GET /api/ai/v1/managers/:id/direct-reports  (:id is the manager's employee id)
+aiRouter.get('/managers/:id/direct-reports', validate({ params: idParams }), controller.directReports);
+
+// BE-012  GET /api/ai/v1/org/units?parent_id=&updated_since=
+aiRouter.get(
+  '/org/units',
+  requirePermission('structure.view'),
+  validate({ query: orgUnitsQuery }),
+  controller.orgUnits,
+);
+
+// BE-024  GET /api/ai/v1/roles/:id  (a job role)
+aiRouter.get('/roles/:id', validate({ params: idParams }), controller.role);
+
+// BE-023  GET /api/ai/v1/roles/:id/profile?version=
+aiRouter.get(
+  '/roles/:id/profile',
+  validate({ params: idParams, query: profileQuery }),
+  controller.roleProfile,
+);

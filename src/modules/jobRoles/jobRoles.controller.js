@@ -31,7 +31,7 @@ export async function generateProfile(req, res) {
     req.auth.organisationId,
     req.validated.params.id,
     req.body,
-    { requestId: req.id },
+    { requestId: req.id, accessToken: req.headers.authorization.split(' ')[1] },
   );
   req.log.info(
     { jobRoleId: jobRole.id, skills: jobRole.coverage.total },

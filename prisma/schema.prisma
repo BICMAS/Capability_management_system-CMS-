@@ -32,38 +32,45 @@ enum BillingCycle {
 // A customer organisation (tenant). All organisational data is scoped to one.
 // Only super admins create organisations; each gets an "Organisation Admin" system role.
 model Organisation {
-  id               String             @id @default(uuid()) @db.Uuid
+  id                String             @id @default(uuid()) @db.Uuid
   // Legal entity name, e.g. "Acme Corp".
-  name             String
+  name              String
   // Human-friendly tenant ID shown in the directory, e.g. "FEE-8831-N31". Never changes.
-  reference        String             @unique
+  reference         String             @unique
   // Tenant URL slug (acme -> acme.bicmas.com). May be empty while the organisation is a draft.
-  slug             String?            @unique
-  subscriptionTier SubscriptionTier?  @map("subscription_tier")
+  slug              String?            @unique
+  subscriptionTier  SubscriptionTier?  @map("subscription_tier")
   // Feature keys switched on for this tenant (catalogue in src/lib/subscriptionTiers.js).
   // Starts as the tier's defaults; super admins can add or remove features per customer.
-  features         String[]           @default([])
-  billingCycle     BillingCycle       @default(MONTHLY) @map("billing_cycle")
+  features          String[]           @default([])
+  billingCycle      BillingCycle       @default(MONTHLY) @map("billing_cycle")
   // Next renewal for ANNUAL billing (null for MONTHLY, and for annual drafts until provisioned).
-  renewalDate      DateTime?          @map("renewal_date") @db.Date
+  renewalDate       DateTime?          @map("renewal_date") @db.Date
   // Database shards allocated to this tenant (shown as "Infrastructure").
-  shardCount       Int                @default(1) @map("shard_count")
-  status           OrganisationStatus @default(ACTIVE)
+  shardCount        Int                @default(1) @map("shard_count")
+  status            OrganisationStatus @default(ACTIVE)
   // Deactivating an active organisation blocks every user in it from signing in.
-  isActive         Boolean            @default(true) @map("is_active")
+  isActive          Boolean            @default(true) @map("is_active")
+  // Two-person approval of employee changes (new employees, imports, job role moves, removals).
+  employeeApprovals Boolean            @default(false) @map("employee_approvals")
   // Initial admin details saved with a draft. Cleared once the admin account is created.
-  draftAdminName   String?            @map("draft_admin_name")
-  draftAdminEmail  String?            @map("draft_admin_email")
-  provisionedAt    DateTime?          @map("provisioned_at")
-  createdAt        DateTime           @default(now()) @map("created_at")
-  updatedAt        DateTime           @updatedAt @map("updated_at")
+  draftAdminName    String?            @map("draft_admin_name")
+  draftAdminEmail   String?            @map("draft_admin_email")
+  provisionedAt     DateTime?          @map("provisioned_at")
+  createdAt         DateTime           @default(now()) @map("created_at")
+  updatedAt         DateTime           @updatedAt @map("updated_at")
 
-  users       User[]
-  roles       Role[]
-  usage       TenantUsage[]
-  departments Department[]
-  jobRoles    JobRole[]
-  employees   Employee[]
+  users            User[]
+  roles            Role[]
+  usage            TenantUsage[]
+  departments      Department[]
+  jobRoles         JobRole[]
+  employees        Employee[]
+  capabilities     EmployeeCapability[]
+  workforceChanges WorkforceChange[]
+  avatarSessions   AvatarSession[]
+  assessmentCycles AssessmentCycle[]
+  assessments      Assessment[]
 
   @@map("organisations")
 }
@@ -105,11 +112,20 @@ model User {
   createdAt      DateTime  @default(now()) @map("created_at")
   updatedAt      DateTime  @updatedAt @map("updated_at")
 
-  organisation   Organisation?        @relation(fields: [organisationId], references: [id], onDelete: Restrict)
-  role           Role?                @relation(fields: [roleId], references: [id], onDelete: Restrict)
-  passwordTokens PasswordSetupToken[]
+  organisation         Organisation?        @relation(fields: [organisationId], references: [id], onDelete: Restrict)
+  role                 Role?                @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  passwordTokens       PasswordSetupToken[]
   // The employee record this sign-in account belongs to, if any.
-  employee       Employee?
+  employee             Employee?
+  // Capabilities this user verified as a manager.
+  verifiedCapabilities EmployeeCapability[]
+  // Master assessment templates this super admin created.
+  assessmentTemplates  AssessmentTemplate[]
+  submittedChanges     WorkforceChange[]    @relation("ChangeSubmitter")
+  decidedChanges       WorkforceChange[]    @relation("ChangeDecider")
+  avatarSessions       AvatarSession[]
+  reviewing            Assessment[]         @relation("AssessmentReviewer")
+  verifications        Verification[]
 
   @@index([organisationId])
   @@index([roleId])
@@ -200,6 +216,11 @@ model JobRole {
   useInternalFramework Boolean       @default(true) @map("use_internal_framework")
   useIndustryStandards Boolean       @default(true) @map("use_industry_standards")
   profileGeneratedAt   DateTime?     @map("profile_generated_at")
+  // Profile review: who sent it, who decided, and the reviewer's note when changes are requested.
+  submittedAt          DateTime?     @map("submitted_at")
+  reviewedAt           DateTime?     @map("reviewed_at")
+  reviewedById         String?       @map("reviewed_by_id") @db.Uuid
+  reviewNote           String?       @map("review_note")
   // Deactivated roles keep their history; employees still mapped to them become exceptions.
   isActive             Boolean       @default(true) @map("is_active")
   createdAt            DateTime      @default(now()) @map("created_at")
@@ -209,6 +230,7 @@ model JobRole {
   department   Department     @relation(fields: [departmentId], references: [id], onDelete: Restrict)
   employees    Employee[]
   skills       JobRoleSkill[]
+  assessments  Assessment[]
 
   @@unique([departmentId, title])
   @@index([organisationId, status])
@@ -270,15 +292,20 @@ model Employee {
   startDate      DateTime?     @map("start_date") @db.Date
   // Removed employees stay for reporting but no longer count in the workforce.
   removedAt      DateTime?     @map("removed_at")
+  removalReason  String?       @map("removal_reason")
+  lastWorkingDay DateTime?     @map("last_working_day") @db.Date
   createdAt      DateTime      @default(now()) @map("created_at")
   updatedAt      DateTime      @updatedAt @map("updated_at")
 
-  organisation  Organisation @relation(fields: [organisationId], references: [id], onDelete: Restrict)
-  department    Department?  @relation(fields: [departmentId], references: [id], onDelete: Restrict)
-  jobRole       JobRole?     @relation(fields: [jobRoleId], references: [id], onDelete: Restrict)
-  manager       Employee?    @relation("DirectReports", fields: [managerId], references: [id], onDelete: SetNull)
-  directReports Employee[]   @relation("DirectReports")
-  user          User?        @relation(fields: [userId], references: [id], onDelete: SetNull)
+  organisation  Organisation         @relation(fields: [organisationId], references: [id], onDelete: Restrict)
+  department    Department?          @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  jobRole       JobRole?             @relation(fields: [jobRoleId], references: [id], onDelete: Restrict)
+  manager       Employee?            @relation("DirectReports", fields: [managerId], references: [id], onDelete: SetNull)
+  directReports Employee[]           @relation("DirectReports")
+  user          User?                @relation(fields: [userId], references: [id], onDelete: SetNull)
+  capabilities  EmployeeCapability[]
+  changes       WorkforceChange[]
+  assessments   Assessment[]
 
   @@unique([organisationId, employeeCode])
   @@unique([organisationId, email])
@@ -286,4 +313,423 @@ model Employee {
   @@index([jobRoleId])
   @@index([managerId])
   @@map("employees")
+}
+
+// An employee's level in one skill: what they self-assessed and what their manager verified.
+// Skills are matched to job role profiles by skillKey (see src/lib/skillKey.js), so levels
+// survive a profile being regenerated. A self-assessment newer than the last verification is
+// pending verification.
+model EmployeeCapability {
+  id                String    @id @default(uuid()) @db.Uuid
+  organisationId    String    @map("organisation_id") @db.Uuid
+  employeeId        String    @map("employee_id") @db.Uuid
+  skillKey          String    @map("skill_key")
+  skillName         String    @map("skill_name")
+  selfAssessedLevel Int?      @map("self_assessed_level")
+  selfAssessedAt    DateTime? @map("self_assessed_at")
+  verifiedLevel     Int?      @map("verified_level")
+  verifiedAt        DateTime? @map("verified_at")
+  verifiedById      String?   @map("verified_by_id") @db.Uuid
+  createdAt         DateTime  @default(now()) @map("created_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+
+  organisation Organisation @relation(fields: [organisationId], references: [id], onDelete: Restrict)
+  employee     Employee     @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  verifiedBy   User?        @relation(fields: [verifiedById], references: [id], onDelete: SetNull)
+
+  @@unique([employeeId, skillKey])
+  @@index([organisationId])
+  @@map("employee_capabilities")
+}
+
+// ---------------------------------------------------------------------------------------------
+// Assessment management (super admin): master templates are platform-wide source material that
+// every organisation can build its assessments from.
+// ---------------------------------------------------------------------------------------------
+
+// DRAFT -> PUBLISHED (organisations can use it) -> ARCHIVED (hidden from new use, history kept).
+enum AssessmentTemplateStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+model AssessmentTemplate {
+  id                String                   @id @default(uuid()) @db.Uuid
+  // Unique on the platform, ignoring case (enforced by a unique index on lower(name)).
+  name              String
+  purpose           String                   @default("")
+  // Codes from src/lib/assessmentOptions.js, e.g. SITUATIONAL_JUDGEMENT, SALES, PROFICIENT.
+  assessmentType    String                   @map("assessment_type")
+  roleFamily        String                   @map("role_family")
+  targetProficiency String                   @map("target_proficiency")
+  durationMinutes   Int                      @default(30) @map("duration_minutes")
+  competencies      String[]                 @default([])
+  status            AssessmentTemplateStatus @default(DRAFT)
+  publishedAt       DateTime?                @map("published_at")
+  createdById       String?                  @map("created_by_id") @db.Uuid
+  createdAt         DateTime                 @default(now()) @map("created_at")
+  updatedAt         DateTime                 @updatedAt @map("updated_at")
+
+  createdBy User?                @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  questions AssessmentQuestion[]
+
+  @@index([status])
+  @@map("assessment_templates")
+}
+
+// A question in a master template. Its code (Q01, Q02 ...) is its place in the order, so codes
+// close up when a question is deleted. The answer key and rubric are for administrators only.
+model AssessmentQuestion {
+  id           String   @id @default(uuid()) @db.Uuid
+  templateId   String   @map("template_id") @db.Uuid
+  position     Int
+  title        String
+  text         String
+  // Codes from src/lib/assessmentOptions.js, e.g. SITUATIONAL_JUDGEMENT, INTERMEDIATE.
+  responseType String   @map("response_type")
+  // One of the template's target competencies.
+  competency   String
+  difficulty   String
+  // Optional guidance for markers.
+  rubric       String   @default("")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  template AssessmentTemplate         @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  options  AssessmentQuestionOption[]
+
+  @@index([templateId, position])
+  @@map("assessment_questions")
+}
+
+// An answer option. Exactly one option per question is the keyed (correct) answer.
+model AssessmentQuestionOption {
+  id         String  @id @default(uuid()) @db.Uuid
+  questionId String  @map("question_id") @db.Uuid
+  position   Int
+  text       String
+  isCorrect  Boolean @default(false) @map("is_correct")
+
+  question AssessmentQuestion @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@unique([questionId, position])
+  @@map("assessment_question_options")
+}
+
+// ---------------------------------------------------------------------------------------------
+// Employee change approvals: with Organisation.employeeApprovals on, these changes wait for a
+// second person with employees.approve. The payload is applied exactly as submitted.
+// ---------------------------------------------------------------------------------------------
+
+enum WorkforceChangeKind {
+  NEW_EMPLOYEE
+  IMPORT
+  MAPPING
+  REMOVAL
+}
+
+enum WorkforceChangeStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+model WorkforceChange {
+  id             String                @id @default(uuid()) @db.Uuid
+  organisationId String                @map("organisation_id") @db.Uuid
+  kind           WorkforceChangeKind
+  status         WorkforceChangeStatus @default(PENDING)
+  // The employee it changes (mapping, removal). Null for new employees and imports.
+  employeeId     String?               @map("employee_id") @db.Uuid
+  // What was submitted: the request body of the matching employee endpoint.
+  payload        Json
+  // One line for the list, e.g. "New employee: Ada Obi (E-104)".
+  summary        String
+  submittedById  String?               @map("submitted_by_id") @db.Uuid
+  decidedById    String?               @map("decided_by_id") @db.Uuid
+  decidedAt      DateTime?             @map("decided_at")
+  decisionNote   String?               @map("decision_note")
+  // What approval produced, e.g. the created employee ids.
+  result         Json?
+  createdAt      DateTime              @default(now()) @map("created_at")
+  updatedAt      DateTime              @updatedAt @map("updated_at")
+
+  organisation Organisation @relation(fields: [organisationId], references: [id], onDelete: Restrict)
+  employee     Employee?    @relation(fields: [employeeId], references: [id], onDelete: SetNull)
+  submittedBy  User?        @relation("ChangeSubmitter", fields: [submittedById], references: [id], onDelete: SetNull)
+  decidedBy    User?        @relation("ChangeDecider", fields: [decidedById], references: [id], onDelete: SetNull)
+
+  @@index([organisationId, status])
+  @@index([employeeId, status])
+  @@map("workforce_changes")
+}
+
+// ---------------------------------------------------------------------------------------------
+// Video avatar sessions (HeyGen LiveAvatar). One row per session token issued, for usage limits.
+// ---------------------------------------------------------------------------------------------
+
+model AvatarSession {
+  id                String   @id @default(uuid()) @db.Uuid
+  organisationId    String   @map("organisation_id") @db.Uuid
+  userId            String   @map("user_id") @db.Uuid
+  // "coach" or "assessment_interview".
+  purpose           String
+  assessmentId      String?  @map("assessment_id") @db.Uuid
+  provider          String   @default("heygen")
+  // The provider's session id.
+  providerSessionId String?  @map("provider_session_id")
+  // Longest the session may run; counted against the monthly allowance.
+  maxMinutes        Int      @map("max_minutes")
+  sandbox           Boolean  @default(false)
+  createdAt         DateTime @default(now()) @map("created_at")
+
+  organisation Organisation @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([organisationId, userId, createdAt])
+  @@map("avatar_sessions")
+}
+
+// ---------------------------------------------------------------------------------------------
+// Capability assessments. A cycle, once activated, creates one assessment per eligible employee,
+// with one item per approved skill of their job role's profile. The employee self-rates and adds
+// evidence; their line manager (the reviewer) records a decision per skill.
+// ---------------------------------------------------------------------------------------------
+
+enum AssessmentCycleStatus {
+  SCHEDULED
+  ACTIVE
+  COMPLETED
+}
+
+model AssessmentCycle {
+  id                   String                @id @default(uuid()) @db.Uuid
+  organisationId       String                @map("organisation_id") @db.Uuid
+  name                 String
+  // Null means the entire organisation.
+  departmentId         String?               @map("department_id") @db.Uuid
+  // "all" or the department id; makes the one-cycle-per-slot rule enforceable.
+  scopeKey             String                @map("scope_key")
+  year                 Int
+  cyclesPerYear        Int                   @map("cycles_per_year")
+  number               Int
+  // e.g. "Jan - Mar 2027", worked out from year, cyclesPerYear and number.
+  period               String
+  verificationDeadline DateTime              @map("verification_deadline") @db.Date
+  status               AssessmentCycleStatus @default(SCHEDULED)
+  startsOn             DateTime?             @map("starts_on") @db.Date
+  endsOn               DateTime?             @map("ends_on") @db.Date
+  verifyBy             DateTime?             @map("verify_by") @db.Date
+  interviewMinutes     Int                   @default(15) @map("interview_minutes")
+  // Self-ratings at or above this level need evidence. Null: never required.
+  evidenceRequiredFrom Int?                  @map("evidence_required_from")
+  // People left out at activation, with the reason: [{ employeeId, name, reason }].
+  excluded             Json                  @default("[]")
+  activatedAt          DateTime?             @map("activated_at")
+  // Calibration must be recorded before results are released.
+  calibrationNote      String?               @map("calibration_note")
+  calibratedById       String?               @map("calibrated_by_id") @db.Uuid
+  calibratedAt         DateTime?             @map("calibrated_at")
+  closedAt             DateTime?             @map("closed_at")
+  createdById          String?               @map("created_by_id") @db.Uuid
+  createdAt            DateTime              @default(now()) @map("created_at")
+  updatedAt            DateTime              @updatedAt @map("updated_at")
+
+  organisation Organisation @relation(fields: [organisationId], references: [id], onDelete: Restrict)
+  assessments  Assessment[]
+
+  @@unique([organisationId, scopeKey, year, cyclesPerYear, number])
+  @@index([organisationId, status])
+  @@map("assessment_cycles")
+}
+
+model Assessment {
+  id              String    @id @default(uuid()) @db.Uuid
+  organisationId  String    @map("organisation_id") @db.Uuid
+  cycleId         String    @map("cycle_id") @db.Uuid
+  employeeId      String    @map("employee_id") @db.Uuid
+  jobRoleId       String    @map("job_role_id") @db.Uuid
+  // Copied at activation so results don't change if the employee does.
+  employeeName    String    @map("employee_name")
+  departmentName  String?   @map("department_name")
+  jobRoleTitle    String    @map("job_role_title")
+  // The profile's last review time, as its version.
+  profileVersion  DateTime? @map("profile_version")
+  reviewerUserId  String?   @map("reviewer_user_id") @db.Uuid
+  submittedAt     DateTime? @map("submitted_at")
+  releasedAt      DateTime? @map("released_at")
+  // A later self-assessment deadline for this employee (after endsOn, no later than verifyBy).
+  extensionUntil  DateTime? @map("extension_until") @db.Date
+  extensionReason String?   @map("extension_reason")
+  extensionById   String?   @map("extension_by_id") @db.Uuid
+  extensionAt     DateTime? @map("extension_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  organisation Organisation        @relation(fields: [organisationId], references: [id], onDelete: Restrict)
+  cycle        AssessmentCycle     @relation(fields: [cycleId], references: [id], onDelete: Cascade)
+  employee     Employee            @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  jobRole      JobRole             @relation(fields: [jobRoleId], references: [id], onDelete: Restrict)
+  reviewer     User?               @relation("AssessmentReviewer", fields: [reviewerUserId], references: [id], onDelete: SetNull)
+  items        AssessmentItem[]
+  evidence     Evidence[]
+  events       AssessmentEvent[]
+  adjustments  AdjustmentRequest[]
+
+  @@unique([cycleId, employeeId])
+  @@index([reviewerUserId])
+  @@index([employeeId])
+  @@map("assessments")
+}
+
+// One skill in an assessment.
+model AssessmentItem {
+  id                     String    @id @default(uuid()) @db.Uuid
+  assessmentId           String    @map("assessment_id") @db.Uuid
+  // Same key as the profile and capability records (see src/lib/skillKey.js).
+  skillKey               String    @map("skill_key")
+  name                   String
+  category               String?
+  requiredLevel          Int       @map("required_level")
+  essential              Boolean   @default(false)
+  selfLevel              Int?      @map("self_level")
+  selfRatedAt            DateTime? @map("self_rated_at")
+  written                String?
+  // BCMS recommendation from the AI service (stage 4). Null until then.
+  recommendation         Json?
+  // The decision in force. Null when there is none, or when new evidence cleared it.
+  currentVerificationId  String?   @unique @map("current_verification_id") @db.Uuid
+  sortOrder              Int       @default(0) @map("sort_order")
+  // The employee disagreeing with a released level, and the second review of it.
+  disagreementReason     String?   @map("disagreement_reason")
+  disagreementAt         DateTime? @map("disagreement_at")
+  disagreementReviewerId String?   @map("disagreement_reviewer_id") @db.Uuid
+  // "upheld" or "changed", once the second reviewer decides.
+  disagreementOutcome    String?   @map("disagreement_outcome")
+  disagreementDecidedAt  DateTime? @map("disagreement_decided_at")
+
+  assessment    Assessment      @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  verifications Verification[]  @relation("ItemVerifications")
+  current       Verification?   @relation("CurrentVerification", fields: [currentVerificationId], references: [id], onDelete: SetNull)
+  evidence      EvidenceSkill[]
+
+  @@unique([assessmentId, skillKey])
+  @@index([disagreementReviewerId])
+  @@map("assessment_items")
+}
+
+enum VerificationDecision {
+  VERIFIED
+  MORE_EVIDENCE
+  NOT_VERIFIED
+}
+
+// One reviewer decision. The item's current one is in force; the others are history.
+model Verification {
+  id                  String               @id @default(uuid()) @db.Uuid
+  itemId              String               @map("item_id") @db.Uuid
+  decision            VerificationDecision
+  level               Int?
+  feedback            String
+  late                Boolean              @default(false)
+  byUserId            String?              @map("by_user_id") @db.Uuid
+  recommendationLevel Int?                 @map("recommendation_level")
+  adjustmentReason    String?              @map("adjustment_reason")
+  nextAction          String?              @map("next_action")
+  secondReview        Boolean              @default(false) @map("second_review")
+  createdAt           DateTime             @default(now()) @map("created_at")
+
+  item      AssessmentItem  @relation("ItemVerifications", fields: [itemId], references: [id], onDelete: Cascade)
+  currentOf AssessmentItem? @relation("CurrentVerification")
+  by        User?           @relation(fields: [byUserId], references: [id], onDelete: SetNull)
+
+  @@index([itemId])
+  @@map("verifications")
+}
+
+enum EvidenceKind {
+  WORK
+  CERTIFICATE
+  EXPLANATION
+}
+
+model Evidence {
+  id           String       @id @default(uuid()) @db.Uuid
+  assessmentId String       @map("assessment_id") @db.Uuid
+  title        String
+  kind         EvidenceKind
+  notes        String?
+  workDate     DateTime?    @map("work_date") @db.Date
+  addedById    String?      @map("added_by_id") @db.Uuid
+  createdAt    DateTime     @default(now()) @map("created_at")
+
+  assessment Assessment      @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  skills     EvidenceSkill[]
+  files      EvidenceFile[]
+
+  @@index([assessmentId])
+  @@map("evidence")
+}
+
+// Which skills a piece of evidence supports (one piece can back several).
+model EvidenceSkill {
+  evidenceId String @map("evidence_id") @db.Uuid
+  itemId     String @map("item_id") @db.Uuid
+
+  evidence Evidence       @relation(fields: [evidenceId], references: [id], onDelete: Cascade)
+  item     AssessmentItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+
+  @@id([evidenceId, itemId])
+  @@map("evidence_skills")
+}
+
+// The file bytes live in Postgres for now (10 MB each); move to object storage when volumes grow.
+model EvidenceFile {
+  id         String   @id @default(uuid()) @db.Uuid
+  evidenceId String   @map("evidence_id") @db.Uuid
+  fileName   String   @map("file_name")
+  mimeType   String   @map("mime_type")
+  sizeBytes  Int      @map("size_bytes")
+  data       Bytes
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  evidence Evidence @relation(fields: [evidenceId], references: [id], onDelete: Cascade)
+
+  @@index([evidenceId])
+  @@map("evidence_files")
+}
+
+// Audit log shown on the screens.
+model AssessmentEvent {
+  id           String   @id @default(uuid()) @db.Uuid
+  assessmentId String   @map("assessment_id") @db.Uuid
+  actorUserId  String?  @map("actor_user_id") @db.Uuid
+  actorName    String   @map("actor_name")
+  action       String
+  detail       String?
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  assessment Assessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+
+  @@index([assessmentId, createdAt])
+  @@map("assessment_events")
+}
+
+// An employee asking for reasonable adjustments, and the one response to it.
+model AdjustmentRequest {
+  id           String    @id @default(uuid()) @db.Uuid
+  assessmentId String    @map("assessment_id") @db.Uuid
+  request      String
+  responseText String?   @map("response_text")
+  responseById String?   @map("response_by_id") @db.Uuid
+  responseBy   String?   @map("response_by")
+  respondedAt  DateTime? @map("responded_at")
+  createdAt    DateTime  @default(now()) @map("created_at")
+
+  assessment Assessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+
+  @@index([assessmentId, createdAt])
+  @@map("adjustment_requests")
 }

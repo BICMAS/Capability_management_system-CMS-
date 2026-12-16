@@ -1,0 +1,30 @@
+import * as aiService from './ai.service.js';
+
+export async function me(req, res) {
+  res.json(await aiService.getMe(req.auth));
+}
+
+export async function employee(req, res) {
+  res.json(await aiService.getEmployee(req.auth, req.validated.params.id));
+}
+
+export async function employeeCapabilities(req, res) {
+  res.json(await aiService.getEmployeeCapabilities(req.auth, req.validated.params.id));
+}
+
+export async function directReports(req, res) {
+  res.json(await aiService.getDirectReports(req.auth, req.validated.params.id));
+}
+
+export async function orgUnits(req, res) {
+  res.json(await aiService.getOrgUnits(req.auth, req.validated.query));
+}
+
+export async function role(req, res) {
+  res.json(await aiService.getRole(req.auth, req.validated.params.id));
+}
+
+export async function roleProfile(req, res) {
+  const { params, query } = req.validated;
+  res.json(await aiService.getRoleProfile(req.auth, params.id, query.version));
+}

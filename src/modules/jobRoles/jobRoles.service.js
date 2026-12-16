@@ -1,5 +1,6 @@
 import { prisma } from '../../lib/prisma.js';
 import { generateRoleProfile } from '../../lib/aiService.js';
+import { skillKeyOf } from '../../lib/skillKey.js';
 import { AppError } from '../../utils/AppError.js';
 import { isUniqueViolation } from '../../utils/prismaErrors.js';
 import { PROFILE_BUCKET } from '../structure/structure.service.js';
@@ -24,6 +25,10 @@ const detailSelect = {
   jobDescription: true,
   useInternalFramework: true,
   useIndustryStandards: true,
+  submittedAt: true,
+  reviewedAt: true,
+  reviewedById: true,
+  reviewNote: true,
   skills: {
     select: {
       id: true,
@@ -136,7 +141,9 @@ export async function getJobRole(organisationId, id) {
   const role = await findJobRole(organisationId, id, detailSelect);
   const total = role.skills.length;
   const approved = role.skills.filter((s) => s.isApproved).length;
-  return toPublicJobRole(role, { approved, total });
+  // skillKey is what self-assessment and verification refer to (stable across regeneration).
+  const skills = role.skills.map((s) => ({ ...s, skillKey: skillKeyOf(s) }));
+  return toPublicJobRole({ ...role, skills }, { approved, total });
 }
 
 /** The department must belong to the same organisation; otherwise it is treated as not existing. */
@@ -207,7 +214,7 @@ export async function updateJobRole(organisationId, id, data) {
  * replaces the role's skills with it. The role becomes a draft for review. If generation fails,
  * the inputs stay saved.
  */
-export async function generateProfile(organisationId, id, inputs, { requestId } = {}) {
+export async function generateProfile(organisationId, id, inputs, { requestId, accessToken } = {}) {
   if (Object.keys(inputs).length > 0) await updateJobRole(organisationId, id, inputs);
 
   const role = await findJobRole(organisationId, id, {
@@ -236,6 +243,7 @@ export async function generateProfile(organisationId, id, inputs, { requestId } 
     jobDescription: role.jobDescription,
     sources: { internalFramework: role.useInternalFramework, industryStandards: role.useIndustryStandards },
     requestId,
+    accessToken,
   });
   if (skills.length === 0) {
     throw new AppError(502, 'AI_GENERATION_FAILED', 'The AI service did not suggest any skills');

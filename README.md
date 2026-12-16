@@ -228,6 +228,7 @@ Each tier comes with default features; the super admin can tick or untick featur
 - Changing `subscriptionTier` without sending `features` resets the features to the new tier's defaults (the form does the same). Send `features` with the tier change to keep a custom selection.
 - `GET /auth/me` returns `organisation.subscriptionTier` and `organisation.features`, so the app can hide modules the organisation does not have.
 - Guard a module's routes with `requireFeature('<key>')` from `src/middleware/auth.js`; organisations without the feature get `403 FEATURE_NOT_ENABLED`.
+- Guarded so far: `assessments` covers `/manager/*` and `/me/capabilities`. Organisation structure, job roles (including AI profile generation), roles and users are part of every plan and are not gated.
 - Defaults and the catalogue live in `src/lib/subscriptionTiers.js`.
 
 ### Super admin dashboard: `GET /api/v1/platform/overview`
@@ -343,7 +344,7 @@ Positions in departments, each with a skills profile: the "Create New Role" form
 - Upload JD: `extract-text` returns the file's text for the paste box. The file is not stored. Scanned PDFs have no text layer and return `422 NO_TEXT_FOUND`.
 - Generate & Review: saves the fields sent, then calls the AI service. It needs a job description or an objective (`422 PROFILE_INPUT_REQUIRED`) and at least one knowledge source (`422 KNOWLEDGE_SOURCE_REQUIRED`). On success the role's skills are replaced, the role becomes `draft` and `profileGeneratedAt` is set. If the AI service fails, the fields stay saved and the old skills are kept. Without `AI_SERVICE_URL` it returns `503 AI_UNAVAILABLE`.
 
-The AI service is called at `POST {AI_SERVICE_URL}{AI_PROFILE_GENERATE_PATH}` (default path `/v1/role-profiles/generate`), with `Authorization: Bearer {AI_SERVICE_KEY}` when set:
+The AI service is called at `POST {AI_SERVICE_URL}{AI_PROFILE_GENERATE_PATH}` (default path `/v1/role-profiles/generate`), with the signed-in user's own token (`Authorization: Bearer <token>`), which the AI service checks against `GET /auth/me`:
 
 ```json
 {
@@ -361,21 +362,90 @@ The AI service is called at `POST {AI_SERVICE_URL}{AI_PROFILE_GENERATE_PATH}` (d
 
 It should answer `{ "skills": [{ "skill_id", "name", "category", "description", "required_level", "weight", "source" }] }` (`requirements` instead of `skills`, and `skill_name` instead of `name`, are accepted; only the name is required). The mapping is in `src/lib/aiService.js`, so a different contract from the AI developer only changes that file.
 
+The AI service reads data back from `/api/ai/v1` (`src/modules/ai`), also with the user's token: `/me`, `/employees/:id`, `/employees/:id/capabilities`, `/managers/:id/direct-reports`, `/org/units`, `/roles/:id` and `/roles/:id/profile`, where "role" means job role. Records the user may not see answer `404`. Skill ids there are the same `skillKey` used by the Manager Hub, so they stay the same when a profile is regenerated. `/employees/:id/capabilities` also needs the `assessments` feature.
+
 Reviewing the generated skills (approve, edit, submit for review) and employees have no endpoints yet; they come with those screens.
+
+### Manager Hub: `/api/v1/manager` and `/api/v1/me`
+
+The team lead's dashboard. A manager's team is their direct reports: employees whose `managerId` is the signed-in user's employee record (`employees.user_id`). No access-role permission is needed; a manager only sees their own reports and an employee only themself. Accounts without an employee record get `404 NO_EMPLOYEE_RECORD`; super admins get 403. Every route here needs the organisation's `assessments` feature, otherwise `403 FEATURE_NOT_ENABLED`.
+
+| Endpoint                                                     | Body                                           | Response                                                                                  |
+| ------------------------------------------------------------ | ---------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `GET /manager/team/overview?gapLimit=5`                      |                                                | `{ team, cards, actions, skillGaps, pendingVerification }` (`gapLimit=all` for every gap) |
+| `GET /manager/team`                                          |                                                | `{ team, members }`, each with a capability `summary`                                     |
+| `GET /manager/team/skill-gaps`                               |                                                | `{ skillGaps }` ("Full gap analysis")                                                     |
+| `GET /manager/team/export`                                   |                                                | CSV ("Export Team Report")                                                                |
+| `GET /manager/team/members/:employeeId/capabilities`         |                                                | `{ member }` with `skills`                                                                |
+| `POST /manager/team/members/:employeeId/capabilities/verify` | `{ decisions: [{ skillKey, verifiedLevel }] }` | `{ member }`; `422 UNKNOWN_SKILL`                                                         |
+| `GET /me/capabilities`                                       |                                                | `{ employee }` with `skills`                                                              |
+| `PUT /me/capabilities`                                       | `{ skills: [{ skillKey, level }] }`            | `{ employee }` (self-assessment)                                                          |
+
+- Skills come from the employee's job role profile. `skillKey` identifies a skill (`ref:<ai skill id>` or `name:<lower-case name>`) and is returned on every skill, including `GET /job-roles/:id`, so levels survive a profile being regenerated. Levels are 0-7.
+- Each skill has `requiredLevel`, `selfAssessedLevel`, `verifiedLevel`, `gap` (required minus verified, never below 0) and `status`: `verified`, `pending_verification` (self-assessed since the last verification) or `not_assessed`. Managers can verify a skill that was never self-assessed.
+- Average capability score: for each employee, the average of verified ÷ required level (capped at 100%) over their verified skills; the card averages those employees (`employeesWithResults`).
+- Pending verification: employees with at least one skill waiting for the manager. Complete assessments: employees with at least one skill neither verified nor waiting.
+- Skill gaps: per skill, the average gap among employees who fall short, how many fall short (`employeesAffected`) of how many were verified (`employeesAssessed`). Priority: 2+ levels `critical`, 1+ `moderate`, else `minor`.
+- Not built yet, returned with `available: false`: Skills improved (needs assessment cycles), development plans and learning.
+
+`npm run seed:team` (after `seed:org-admin`) gives the seeded admin an employee record and three direct reports in IT Infrastructure: one verified with gaps, one awaiting verification and one not assessed. Running it again resets them.
+
+### Employees: `/api/v1/employees` and `/api/v1/employee-changes`
+
+Permissions: `employees.view`, `employees.manage`, `employees.approve`. A job role brings its department; a new job role starts the mapping as `pending` and `aligned` confirms it. Managers must be current employees, with no loops. Removing keeps the record and needs the person's direct reports moved first. Employee IDs are unique ignoring case. An account with the same email is linked automatically. Import (`POST /employees/import`, up to 2,000 rows) adds every row or none; `dryRun` only checks.
+
+With approvals on (`PUT /employee-changes/settings { enabled }`, Organisation Admins, off by default), new employees, imports, job role / department / mapping changes and removals answer `409 APPROVAL_REQUIRED` and go through `POST /employee-changes { kind, employeeId?, data }` instead. Someone other than the submitter approves; one pending change per employee.
+
+### Skills profile review: `/api/v1/job-roles/:id/skills` and `/profile/*`
+
+Draft → `submit` (every skill accepted, with a level 1–7) → `approve` publishes it, or `request-changes { note }`. Submitted and published profiles are locked (`409 PROFILE_LOCKED`); `reopen` makes them a draft. Approving needs `profiles.approve`. `GET /job-roles/levels` lists the scale.
+
+### Capability assessments: `/api/v1/assessment-cycles` and `/api/v1/assessments`
+
+Stages 1 to 3 of the capability assessment spec: cycles, self-assessment, evidence, reviewer decisions, calibration and release, deadline extensions, reviewer changes, reasonable adjustments, and second reviews (`/disagreements`). The AI interview (stage 4) is not built yet. Releasing copies self-ratings and levels into the employees' capability records, which the Manager Hub reads. Every route needs the `assessments` feature; running cycles needs `assessments.manage`, and `assessments.view` sees every assessment. Otherwise people see their own assessment and the ones they review; anything else is `404`.
+
+Activating a cycle creates one assessment per current employee in scope whose mapping is confirmed, whose job role profile is approved or published with approved skills, who isn't in another active cycle and whose line manager has an active account (the reviewer). The rest are listed in `excluded` with the reason. Until results are released, the employee sees only "more evidence" requests. Evidence files are stored in Postgres (10 MB each).
+
+### Video avatar: `/api/v1/avatar`
+
+`POST /avatar/sessions { purpose: "coach" }` checks the `ai_coaching` feature and the person's monthly minutes (`AVATAR_MONTHLY_MINUTES`), then returns a short-lived LiveAvatar token. `503` until `LIVEAVATAR_API_KEY` and `LIVEAVATAR_AVATAR_ID` are set. Interview sessions wait for capability assessments.
+
+A Postman collection for these is in `docs/postman/`.
+
+### Super admin: master assessment templates `/api/v1/assessment-templates`
+
+Platform-wide templates every organisation can build assessments from. Super admin only.
+
+| Method             | Path                                            | Notes                                                                                            |
+| ------------------ | ----------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| GET                | `/options`                                      | Dropdown values (`{ value, label }`) for type, role family and proficiency                       |
+| GET                | `/?search=&status=&assessmentType=&roleFamily=` | `{ templates, summary }`                                                                         |
+| GET                | `/:id`                                          | `{ template }`                                                                                   |
+| POST               | `/`                                             | Creates a draft. `competencies` may be a comma-separated string or an array                      |
+| PATCH              | `/:id`                                          | Any field; `409 TEMPLATE_ARCHIVED` when archived                                                 |
+| POST               | `/:id/publish`, `/:id/archive`, `/:id/restore`  | Draft to published (needs a competency), to archived, back to draft                              |
+| DELETE             | `/:id`                                          | Drafts only (`409 TEMPLATE_NOT_DRAFT`)                                                           |
+| GET                | `/:id/questions`                                | `{ questions, nextCode }`, in order, codes Q01, Q02 ...                                          |
+| POST               | `/:id/questions`                                | `{ title, text, responseType, competency, difficulty, rubric?, options: [{ text, isCorrect }] }` |
+| GET, PATCH, DELETE | `/:id/questions/:questionId`                    | Sent `options` replace all existing ones                                                         |
+| PUT                | `/:id/questions/order`                          | `{ questionIds }`, every question once                                                           |
+
+Publishing needs at least one competency and one question. Options: 2 to 10, none blank or repeated, exactly one correct (true / false: exactly 2); the correct one is labelled `(correct) ...`. A question's competency must be one of the template's. Names are unique ignoring case (`409 TEMPLATE_NAME_TAKEN`). Dropdown values live in `src/lib/assessmentOptions.js`; adding one needs no migration.
 
 ## Scripts
 
-| Script                            | What it does                                           |
-| --------------------------------- | ------------------------------------------------------ |
-| `npm run dev`                     | Start with nodemon                                     |
-| `npm start`                       | Start without auto-restart                             |
-| `npm test` / `npm run test:watch` | Run the Vitest + Supertest suite (uses DATABASE_URL)   |
-| `npm run lint` / `npm run format` | ESLint / Prettier                                      |
-| `npm run db:migrate`              | Create and apply a new migration after editing schema  |
-| `npm run db:deploy`               | Apply existing migrations (CI / production)            |
-| `npm run db:studio`               | Open Prisma Studio                                     |
-| `npm run user:create-super-admin` | Create or reset the platform super admin               |
-| `npm run seed:org-admin`          | Seed Demo Corp with a fully registered org admin (dev) |
+| Script                            | What it does                                                    |
+| --------------------------------- | --------------------------------------------------------------- |
+| `npm run dev`                     | Start with nodemon                                              |
+| `npm start`                       | Start without auto-restart                                      |
+| `npm test` / `npm run test:watch` | Run the Vitest + Supertest suite (uses DATABASE_URL)            |
+| `npm run lint` / `npm run format` | ESLint / Prettier                                               |
+| `npm run db:migrate`              | Create and apply a new migration after editing schema           |
+| `npm run db:deploy`               | Apply existing migrations (CI / production)                     |
+| `npm run db:studio`               | Open Prisma Studio                                              |
+| `npm run user:create-super-admin` | Create or reset the platform super admin                        |
+| `npm run seed:org-admin`          | Seed Demo Corp with a fully registered org admin (dev)          |
+| `npm run seed:team`               | Seed a sample team (3 direct reports) for the Manager Hub (dev) |
 
 ## Project structure
 

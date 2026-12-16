@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 
 import { logger } from './lib/logger.js';
 import { apiRouter } from './routes/index.js';
+import { aiRouter } from './modules/ai/ai.routes.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 
 export function createApp() {
@@ -38,6 +39,7 @@ export function createApp() {
   app.use(express.json({ limit: '1mb' }));
 
   app.use('/api/v1', apiRouter);
+  app.use('/api/ai/v1', aiRouter); // read-only data for the AI service
 
   app.use(notFoundHandler);
   app.use(errorHandler);
