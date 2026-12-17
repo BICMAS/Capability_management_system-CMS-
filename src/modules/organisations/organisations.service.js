@@ -14,7 +14,7 @@ import {
   statusOf,
   statusWhere,
 } from '../../lib/organisationStatus.js';
-import { issuePasswordSetupToken, sendOrganisationProvisionedEmail } from '../../lib/invites.js';
+import { issuePasswordSetupToken, sendInviteEmail } from '../../lib/invites.js';
 import { AppError } from '../../utils/AppError.js';
 import { isUniqueViolation } from '../../utils/prismaErrors.js';
 import { RESERVED_SLUGS, slugField } from './organisations.schemas.js';
@@ -566,6 +566,6 @@ export async function resendAdminInvite(organisationId, userId) {
   }
 
   const token = await prisma.$transaction((tx) => issuePasswordSetupToken(user.id, tx));
-  const inviteSent = await inviteAdmin(user, toPublicOrganisation(user.organisation), token);
+  const inviteSent = await inviteAdmin(user, user.organisation.name, token);
   return { inviteSent };
 }

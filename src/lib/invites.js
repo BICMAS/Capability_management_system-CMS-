@@ -32,7 +32,8 @@ export async function issuePasswordSetupToken(userId, db = prisma) {
   return token;
 }
 
-function setPasswordLink(token) {
+/** The set-password link a token opens, e.g. `https://app.example.com/set-password?token=...`. */
+export function inviteLink(token) {
   return `${env.APP_URL}/set-password?token=${encodeURIComponent(token)}`;
 }
 
