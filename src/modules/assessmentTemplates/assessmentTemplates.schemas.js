@@ -39,6 +39,9 @@ const fields = {
   competencies: competenciesField,
 };
 
+/** The template fields without defaults, for organisation assessments. */
+export const templateFields = fields;
+
 export const createTemplateSchema = z.object({
   name: fields.name,
   purpose: fields.purpose.default(''),

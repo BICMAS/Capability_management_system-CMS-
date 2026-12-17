@@ -6,7 +6,10 @@ import jwt from 'jsonwebtoken';
 vi.mock('../src/lib/prisma.js', () => {
   const prisma = {
     user: { findUnique: vi.fn(), update: vi.fn() },
-    passwordSetupToken: { findUnique: vi.fn(), updateMany: vi.fn() },
+    passwordSetupToken: { findUnique: vi.fn(), updateMany: vi.fn(), create: vi.fn() },
+    mfaChallenge: { create: vi.fn(), findUnique: vi.fn(), updateMany: vi.fn(), update: vi.fn() },
+    revokedToken: { upsert: vi.fn(), deleteMany: vi.fn() },
+    organisation: { findFirst: vi.fn(), findUnique: vi.fn(), update: vi.fn() },
     $transaction: vi.fn((fn) => fn(prisma)),
     $disconnect: vi.fn(),
   };
@@ -313,5 +316,100 @@ describe('access middleware', () => {
     const next = vi.fn();
     await authenticate({ headers: { authorization: 'Basic abc' } }, {}, next);
     expect(next.mock.calls[0][0].statusCode).toBe(401);
+  });
+});
+
+describe('sign-in security', () => {
+  const login = () => request(app).post('/api/v1/auth/login').send({ email: user.email, password: PASSWORD });
+
+  it('asks for an emailed code when the organisation requires one', async () => {
+    const org = user.organisation;
+    user.organisation = { ...org, mfaRequired: true };
+    try {
+      const res = await login();
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({
+        mfaRequired: true,
+        delivery: { channel: 'email', to: 'a**@acme.com' },
+      });
+      expect(res.body.accessToken).toBeUndefined();
+      expect(prisma.user.update).not.toHaveBeenCalled();
+    } finally {
+      user.organisation = org;
+    }
+  });
+
+  it('accepts the right code once and counts wrong ones', async () => {
+    const { hashToken: h } = await import('../src/lib/invites.js');
+    const { createHash } = await import('node:crypto');
+    const id = 'c0000000-0000-4000-8000-000000000001';
+    const challenge = {
+      id,
+      userId: user.id,
+      tokenHash: h('mfa-token'),
+      codeHash: createHash('sha256').update(`${id}:123456`).digest('hex'),
+      expiresAt: new Date(Date.now() + 60_000),
+      attempts: 1,
+      usedAt: null,
+      lastSentAt: new Date(),
+      sends: 1,
+      user,
+    };
+    prisma.mfaChallenge.findUnique.mockResolvedValue(challenge);
+    prisma.mfaChallenge.updateMany.mockResolvedValue({ count: 1 });
+    let res = await request(app)
+      .post('/api/v1/auth/mfa/verify')
+      .send({ mfaToken: 'mfa-token', code: '654321' });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatchObject({ code: 'INVALID_CODE', details: { attemptsLeft: 3 } });
+    res = await request(app).post('/api/v1/auth/mfa/verify').send({ mfaToken: 'mfa-token', code: '123456' });
+    expect(res.status).toBe(200);
+    expect(res.body.accessToken).toBeTruthy();
+    prisma.mfaChallenge.updateMany.mockResolvedValueOnce({ count: 0 });
+    res = await request(app).post('/api/v1/auth/mfa/verify').send({ mfaToken: 'mfa-token', code: '123456' });
+    expect(res.body.error.code).toBe('TOO_MANY_ATTEMPTS');
+  });
+
+  it('answers forgot-password the same for unknown emails', async () => {
+    const known = await request(app).post('/api/v1/auth/forgot-password').send({ email: user.email });
+    const unknown = await request(app)
+      .post('/api/v1/auth/forgot-password')
+      .send({ email: 'nobody@acme.com' });
+    expect(known.status).toBe(200);
+    expect(unknown.body).toEqual(known.body);
+    expect(prisma.passwordSetupToken.create).toHaveBeenCalledTimes(1);
+    expect(prisma.passwordSetupToken.create.mock.calls[0][0].data.purpose).toBe('reset');
+  });
+
+  it('cancels the token on logout', async () => {
+    const token = signAccessToken(user);
+    const res = await request(app).post('/api/v1/auth/logout').set('Authorization', `Bearer ${token}`);
+    expect(res.status).toBe(204);
+    const { jti } = jwt.decode(token);
+    expect(prisma.revokedToken.upsert.mock.calls[0][0].where).toEqual({ jti });
+
+    prisma.user.findUnique.mockResolvedValueOnce({ ...user, revokedTokens: [{ jti }] });
+    const after = await request(app).get('/api/v1/auth/me').set('Authorization', `Bearer ${token}`);
+    expect(after.status).toBe(401);
+  });
+
+  it('rejects tokens issued before a password reset', async () => {
+    const token = signAccessToken(user);
+    prisma.user.findUnique.mockResolvedValueOnce({ ...user, tokensValidAfter: new Date(Date.now() + 5000) });
+    const res = await request(app).get('/api/v1/auth/me').set('Authorization', `Bearer ${token}`);
+    expect(res.status).toBe(401);
+  });
+
+  it('reports Microsoft sign-in as unavailable without an app registration', async () => {
+    const res = await request(app).get('/api/v1/auth/microsoft/start?org=acme');
+    expect(res.status).toBe(503);
+    expect(res.body.error.code).toBe('SSO_UNAVAILABLE');
+  });
+
+  it('keeps sign-in settings to organisation admins', async () => {
+    const res = await request(app)
+      .get('/api/v1/org/sso')
+      .set('Authorization', `Bearer ${signAccessToken(user)}`);
+    expect(res.status).toBe(403);
   });
 });

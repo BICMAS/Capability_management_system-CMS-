@@ -1,0 +1,468 @@
+import { prisma } from '../../lib/prisma.js';
+import { notify } from '../../lib/notify.js';
+import { AppError } from '../../utils/AppError.js';
+import {
+  ASSESSMENT_TYPES,
+  ROLE_FAMILIES,
+  PROFICIENCY_LEVELS,
+  RESPONSE_TYPES,
+  DIFFICULTY_LEVELS,
+} from '../../lib/assessmentOptions.js';
+import { questionCode } from '../assessmentTemplates/questions.service.js';
+import { has, need, actorName, claim } from './common.js';
+
+const labelOf = (list, value) => list.find((o) => o.value === value)?.label ?? value;
+const EDITABLE = ['draft', 'returned'];
+
+const questionInclude = {
+  options: { select: { id: true, text: true, isCorrect: true }, orderBy: { position: 'asc' } },
+};
+
+export function presentQuestion(q, index) {
+  return {
+    id: q.id,
+    code: questionCode(index),
+    number: index + 1,
+    title: q.title,
+    text: q.text,
+    responseType: q.responseType,
+    responseTypeLabel: labelOf(RESPONSE_TYPES, q.responseType),
+    competency: q.competency,
+    difficulty: q.difficulty,
+    difficultyLabel: labelOf(DIFFICULTY_LEVELS, q.difficulty),
+    rubric: q.rubric,
+    options: q.options.map((o) => ({ ...o, label: o.isCorrect ? `(correct) ${o.text}` : o.text })),
+  };
+}
+
+function present(a, questions) {
+  return {
+    id: a.id,
+    name: a.name,
+    purpose: a.purpose,
+    assessmentType: a.assessmentType,
+    assessmentTypeLabel: labelOf(ASSESSMENT_TYPES, a.assessmentType),
+    roleFamily: a.roleFamily,
+    roleFamilyLabel: labelOf(ROLE_FAMILIES, a.roleFamily),
+    targetProficiency: a.targetProficiency,
+    targetProficiencyLabel: labelOf(PROFICIENCY_LEVELS, a.targetProficiency),
+    durationMinutes: a.durationMinutes,
+    competencies: a.competencies,
+    passMark: a.passMark,
+    status: a.status,
+    returnNote: a.returnNote,
+    sourceTemplateId: a.sourceTemplateId,
+    submittedAt: a.submittedAt,
+    decidedAt: a.decidedAt,
+    createdAt: a.createdAt,
+    updatedAt: a.updatedAt,
+    questionCount: a._count?.questions ?? questions?.length ?? 0,
+    ...(questions && { questions: questions.map(presentQuestion) }),
+  };
+}
+
+async function find(auth, id) {
+  const a = await prisma.orgAssessment.findFirst({
+    where: { id, organisationId: auth.organisationId },
+    include: { _count: { select: { questions: true } } },
+  });
+  if (!a) throw AppError.notFound('Assessment not found');
+  return a;
+}
+
+async function editable(auth, id) {
+  const a = await find(auth, id);
+  if (!EDITABLE.includes(a.status)) {
+    throw new AppError(409, 'NOT_EDITABLE', 'Only draft or returned assessments can be changed');
+  }
+  return a;
+}
+
+const orderedQuestions = (assessmentId) =>
+  prisma.orgAssessmentQuestion.findMany({
+    where: { assessmentId },
+    include: questionInclude,
+    orderBy: [{ position: 'asc' }, { createdAt: 'asc' }],
+  });
+
+/** Published master templates the organisation can start from. */
+export async function listTemplates({ search, assessmentType, roleFamily }) {
+  const templates = await prisma.assessmentTemplate.findMany({
+    where: {
+      status: 'PUBLISHED',
+      ...(assessmentType && { assessmentType }),
+      ...(roleFamily && { roleFamily }),
+      ...(search && { name: { contains: search, mode: 'insensitive' } }),
+    },
+    include: { _count: { select: { questions: true } } },
+    orderBy: { name: 'asc' },
+  });
+  return {
+    templates: templates.map((t) => ({
+      id: t.id,
+      name: t.name,
+      purpose: t.purpose,
+      assessmentType: t.assessmentType,
+      assessmentTypeLabel: labelOf(ASSESSMENT_TYPES, t.assessmentType),
+      roleFamily: t.roleFamily,
+      roleFamilyLabel: labelOf(ROLE_FAMILIES, t.roleFamily),
+      targetProficiency: t.targetProficiency,
+      durationMinutes: t.durationMinutes,
+      competencies: t.competencies,
+      questionCount: t._count.questions,
+    })),
+  };
+}
+
+export async function list(auth, { status, search, assessmentType }) {
+  const rows = await prisma.orgAssessment.findMany({
+    where: {
+      organisationId: auth.organisationId,
+      ...(status && { status }),
+      ...(assessmentType && { assessmentType }),
+      ...(search && { name: { contains: search, mode: 'insensitive' } }),
+    },
+    include: { _count: { select: { questions: true } } },
+    orderBy: { updatedAt: 'desc' },
+  });
+  const counts = Object.fromEntries(
+    ['draft', 'awaiting_approval', 'returned', 'approved', 'retired'].map((s) => [s, 0]),
+  );
+  const all = await prisma.orgAssessment.groupBy({
+    by: ['status'],
+    where: { organisationId: auth.organisationId },
+    _count: true,
+  });
+  for (const g of all) counts[g.status] = g._count;
+  return { assessments: rows.map((a) => present(a)), counts };
+}
+
+export async function get(auth, id) {
+  const a = await find(auth, id);
+  return present(a, await orderedQuestions(a.id));
+}
+
+/** Creates an assessment, either blank or copied (with its questions) from a published master template. */
+export async function create(auth, { templateId, ...data }) {
+  need(auth, 'recruitment.manage');
+  let base = data;
+  let questions = [];
+  if (templateId) {
+    const t = await prisma.assessmentTemplate.findUnique({
+      where: { id: templateId },
+      include: { questions: { include: { options: true }, orderBy: { position: 'asc' } } },
+    });
+    if (!t || t.status !== 'PUBLISHED') {
+      throw new AppError(422, 'UNKNOWN_TEMPLATE', 'Choose a published master template');
+    }
+    base = {
+      name: data.name ?? t.name,
+      purpose: data.purpose ?? t.purpose,
+      assessmentType: data.assessmentType ?? t.assessmentType,
+      roleFamily: data.roleFamily ?? t.roleFamily,
+      targetProficiency: data.targetProficiency ?? t.targetProficiency,
+      durationMinutes: data.durationMinutes ?? t.durationMinutes,
+      competencies: data.competencies ?? t.competencies,
+      passMark: data.passMark ?? null,
+    };
+    questions = t.questions;
+  } else {
+    for (const field of ['name', 'assessmentType', 'roleFamily', 'targetProficiency']) {
+      if (!data[field]) throw AppError.badRequest(`${field} is required unless you start from a template`);
+    }
+  }
+  const a = await prisma.orgAssessment.create({
+    data: {
+      organisationId: auth.organisationId,
+      sourceTemplateId: templateId ?? null,
+      name: base.name,
+      purpose: base.purpose ?? '',
+      assessmentType: base.assessmentType,
+      roleFamily: base.roleFamily,
+      targetProficiency: base.targetProficiency,
+      durationMinutes: base.durationMinutes ?? 30,
+      competencies: base.competencies ?? [],
+      passMark: base.passMark ?? null,
+      createdById: auth.userId,
+      questions: {
+        create: questions.map((q, position) => ({
+          position,
+          title: q.title,
+          text: q.text,
+          responseType: q.responseType,
+          competency: q.competency,
+          difficulty: q.difficulty,
+          rubric: q.rubric,
+          options: {
+            create: [...q.options]
+              .sort((x, y) => x.position - y.position)
+              .map((o, i) => ({ position: i, text: o.text, isCorrect: o.isCorrect })),
+          },
+        })),
+      },
+    },
+  });
+  return get(auth, a.id);
+}
+
+export async function update(auth, id, data) {
+  need(auth, 'recruitment.manage');
+  const a = await editable(auth, id);
+  if (data.competencies) {
+    const used = await prisma.orgAssessmentQuestion.findMany({
+      where: { assessmentId: a.id },
+      select: { competency: true },
+    });
+    const keep = new Set(data.competencies.map((c) => c.toLowerCase()));
+    const orphan = [...new Set(used.map((q) => q.competency))].filter((c) => !keep.has(c.toLowerCase()));
+    if (orphan.length) {
+      throw new AppError(409, 'COMPETENCY_IN_USE', 'Questions still use these competencies', {
+        competencies: orphan,
+      });
+    }
+  }
+  await prisma.orgAssessment.update({ where: { id: a.id }, data });
+  return get(auth, a.id);
+}
+
+export async function remove(auth, id) {
+  need(auth, 'recruitment.manage');
+  const a = await find(auth, id);
+  if (a.status !== 'draft') {
+    throw new AppError(409, 'NOT_DRAFT', 'Only drafts can be deleted; retire an approved assessment instead');
+  }
+  await prisma.orgAssessment.delete({ where: { id: a.id } });
+}
+
+// --- Questions -------------------------------------------------------------------------------
+
+function competencyOf(a, competency) {
+  const match = a.competencies.find((c) => c.toLowerCase() === competency.toLowerCase());
+  if (!match && a.competencies.length) {
+    throw new AppError(
+      422,
+      'UNKNOWN_COMPETENCY',
+      `"${competency}" is not one of this assessment's competencies`,
+      {
+        competencies: a.competencies,
+      },
+    );
+  }
+  return match ?? competency;
+}
+
+const optionRows = (options) =>
+  options.map((o, position) => ({ position, text: o.text, isCorrect: o.isCorrect }));
+
+export async function addQuestion(auth, id, q) {
+  need(auth, 'recruitment.manage');
+  const a = await editable(auth, id);
+  const last = await prisma.orgAssessmentQuestion.findFirst({
+    where: { assessmentId: a.id },
+    orderBy: { position: 'desc' },
+    select: { position: true },
+  });
+  const created = await prisma.orgAssessmentQuestion.create({
+    data: {
+      assessmentId: a.id,
+      position: (last?.position ?? -1) + 1,
+      title: q.title,
+      text: q.text,
+      responseType: q.responseType,
+      competency: competencyOf(a, q.competency),
+      difficulty: q.difficulty,
+      rubric: q.rubric ?? '',
+      options: { create: optionRows(q.options) },
+    },
+  });
+  const all = await orderedQuestions(a.id);
+  const index = all.findIndex((x) => x.id === created.id);
+  return presentQuestion(all[index], index);
+}
+
+async function question(a, questionId) {
+  const q = await prisma.orgAssessmentQuestion.findFirst({ where: { id: questionId, assessmentId: a.id } });
+  if (!q) throw AppError.notFound('Question not found');
+  return q;
+}
+
+export async function updateQuestion(auth, id, questionId, { options, ...data }) {
+  need(auth, 'recruitment.manage');
+  const a = await editable(auth, id);
+  const q = await question(a, questionId);
+  if ((data.responseType ?? q.responseType) === 'TRUE_FALSE' && !options) {
+    const n = await prisma.orgAssessmentOption.count({ where: { questionId } });
+    if (n !== 2) throw AppError.badRequest('True / false questions have exactly 2 options');
+  }
+  await prisma.$transaction([
+    prisma.orgAssessmentQuestion.update({
+      where: { id: q.id },
+      data: { ...data, ...(data.competency && { competency: competencyOf(a, data.competency) }) },
+    }),
+    ...(options
+      ? [
+          prisma.orgAssessmentOption.deleteMany({ where: { questionId: q.id } }),
+          prisma.orgAssessmentOption.createMany({
+            data: optionRows(options).map((o) => ({ ...o, questionId: q.id })),
+          }),
+        ]
+      : []),
+  ]);
+  const all = await orderedQuestions(a.id);
+  const index = all.findIndex((x) => x.id === q.id);
+  return presentQuestion(all[index], index);
+}
+
+export async function deleteQuestion(auth, id, questionId) {
+  need(auth, 'recruitment.manage');
+  const a = await editable(auth, id);
+  const q = await question(a, questionId);
+  await prisma.orgAssessmentQuestion.delete({ where: { id: q.id } });
+}
+
+export async function reorderQuestions(auth, id, questionIds) {
+  need(auth, 'recruitment.manage');
+  const a = await editable(auth, id);
+  const current = await prisma.orgAssessmentQuestion.findMany({
+    where: { assessmentId: a.id },
+    select: { id: true },
+  });
+  const ids = new Set(current.map((q) => q.id));
+  if (
+    questionIds.length !== ids.size ||
+    new Set(questionIds).size !== ids.size ||
+    questionIds.some((q) => !ids.has(q))
+  ) {
+    throw AppError.badRequest('List every question of the assessment exactly once');
+  }
+  await prisma.$transaction(
+    questionIds.map((qid, position) =>
+      prisma.orgAssessmentQuestion.update({ where: { id: qid }, data: { position } }),
+    ),
+  );
+  return get(auth, a.id);
+}
+
+// --- Workflow --------------------------------------------------------------------------------
+
+/** Who can approve: recruitment.approve, but not their own submission (organisation admins can). */
+export function checkApprover(auth, submittedById) {
+  need(auth, 'recruitment.approve');
+  if (submittedById === auth.userId && !auth.isOrgAdmin) {
+    throw new AppError(403, 'OWN_SUBMISSION', 'Someone else must approve what you submitted');
+  }
+}
+
+export async function approvers(organisationId, exceptUserId) {
+  const users = await prisma.user.findMany({
+    where: {
+      organisationId,
+      isActive: true,
+      id: { not: exceptUserId },
+      role: { is: { OR: [{ isSystem: true }, { permissions: { has: 'recruitment.approve' } }] } },
+    },
+    select: { id: true },
+  });
+  return users.map((u) => u.id);
+}
+
+export async function submit(auth, id) {
+  need(auth, 'recruitment.manage');
+  const a = await editable(auth, id);
+  const n = await prisma.orgAssessmentQuestion.count({ where: { assessmentId: a.id } });
+  if (n === 0) throw new AppError(422, 'NO_QUESTIONS', 'Add at least one question before submitting');
+  await claim(
+    'orgAssessment',
+    a.id,
+    EDITABLE,
+    {
+      status: 'awaiting_approval',
+      submittedAt: new Date(),
+      submittedById: auth.userId,
+      returnNote: null,
+    },
+    'The assessment has already been submitted',
+  );
+  await notify(auth.organisationId, await approvers(auth.organisationId, auth.userId), {
+    kind: 'recruitment_assessment_submitted',
+    title: `${await actorName(auth.userId)} submitted "${a.name}" for approval`,
+    link: `/recruitment/assessments/${a.id}`,
+  });
+  return get(auth, a.id);
+}
+
+export async function decide(auth, id, approve, note) {
+  const a = await find(auth, id);
+  if (a.status !== 'awaiting_approval') {
+    throw new AppError(409, 'NOT_AWAITING_APPROVAL', 'This assessment is not awaiting approval');
+  }
+  checkApprover(auth, a.submittedById);
+  await claim(
+    'orgAssessment',
+    a.id,
+    ['awaiting_approval'],
+    {
+      status: approve ? 'approved' : 'returned',
+      returnNote: approve ? null : note,
+      decidedAt: new Date(),
+      decidedById: auth.userId,
+    },
+    'Someone else has already decided',
+  );
+  if (a.submittedById) {
+    await notify(auth.organisationId, [a.submittedById], {
+      kind: approve ? 'recruitment_assessment_approved' : 'recruitment_assessment_returned',
+      title: approve ? `"${a.name}" was approved` : `"${a.name}" was returned: ${note}`,
+      link: `/recruitment/assessments/${a.id}`,
+    });
+  }
+  return get(auth, a.id);
+}
+
+export async function retire(auth, id) {
+  need(auth, 'recruitment.manage');
+  const a = await find(auth, id);
+  if (a.status !== 'approved')
+    throw new AppError(409, 'NOT_APPROVED', 'Only approved assessments can be retired');
+  await claim('orgAssessment', a.id, ['approved'], { status: 'retired' }, 'Already retired');
+  return get(auth, a.id);
+}
+
+export const canView = (auth) => has(auth, 'recruitment.view') || has(auth, 'recruitment.manage');
+
+/** A new draft copied from an existing assessment (to change an approved or retired one). */
+export async function copy(auth, id) {
+  need(auth, 'recruitment.manage');
+  const a = await find(auth, id);
+  const questions = await orderedQuestions(a.id);
+  const created = await prisma.orgAssessment.create({
+    data: {
+      organisationId: auth.organisationId,
+      sourceTemplateId: a.sourceTemplateId,
+      name: `${a.name} (copy)`.slice(0, 120),
+      purpose: a.purpose,
+      assessmentType: a.assessmentType,
+      roleFamily: a.roleFamily,
+      targetProficiency: a.targetProficiency,
+      durationMinutes: a.durationMinutes,
+      competencies: a.competencies,
+      passMark: a.passMark,
+      createdById: auth.userId,
+      questions: {
+        create: questions.map((q, position) => ({
+          position,
+          title: q.title,
+          text: q.text,
+          responseType: q.responseType,
+          competency: q.competency,
+          difficulty: q.difficulty,
+          rubric: q.rubric,
+          options: {
+            create: q.options.map((o, i) => ({ position: i, text: o.text, isCorrect: o.isCorrect })),
+          },
+        })),
+      },
+    },
+  });
+  return get(auth, created.id);
+}

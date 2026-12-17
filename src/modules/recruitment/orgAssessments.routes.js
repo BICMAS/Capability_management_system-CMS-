@@ -1,0 +1,112 @@
+import { z } from 'zod';
+
+import { validate } from '../../middleware/validate.js';
+import { AppError } from '../../utils/AppError.js';
+import { ASSESSMENT_TYPES, ROLE_FAMILIES, values } from '../../lib/assessmentOptions.js';
+import { templateFields } from '../assessmentTemplates/assessmentTemplates.schemas.js';
+import {
+  createQuestionSchema,
+  updateQuestionSchema,
+  reorderQuestionsSchema,
+} from '../assessmentTemplates/questions.schemas.js';
+import { recruitmentRouter } from './common.js';
+import * as service from './orgAssessments.service.js';
+
+// Recruitment assessment library: /api/v1/org-assessments (Talent Assessment feature).
+export const orgAssessmentRouter = recruitmentRouter();
+orgAssessmentRouter.use((req, _res, next) =>
+  next(service.canView(req.auth) ? undefined : AppError.forbidden()),
+);
+
+const STATUSES = ['draft', 'awaiting_approval', 'returned', 'approved', 'retired'];
+const idParams = z.object({ id: z.uuid({ error: 'Invalid id' }) });
+const questionParams = idParams.extend({ questionId: z.uuid({ error: 'Invalid question id' }) });
+const passMark = z.number().int().min(0).max(100).nullable();
+
+const optionalFields = Object.fromEntries(Object.entries(templateFields).map(([k, f]) => [k, f.optional()]));
+const createSchema = z.object({
+  templateId: z.uuid().optional(),
+  ...optionalFields,
+  passMark: passMark.optional(),
+});
+const updateSchema = z
+  .object({ ...optionalFields, passMark: passMark.optional() })
+  .refine((v) => Object.values(v).some((x) => x !== undefined), 'Provide at least one field to update');
+const listQuery = z.object({
+  status: z.enum(STATUSES).optional(),
+  assessmentType: z.enum(values(ASSESSMENT_TYPES)).optional(),
+  search: z.string().trim().max(120).optional(),
+});
+const templateQuery = z.object({
+  search: z.string().trim().max(120).optional(),
+  assessmentType: z.enum(values(ASSESSMENT_TYPES)).optional(),
+  roleFamily: z.enum(values(ROLE_FAMILIES)).optional(),
+});
+const returnSchema = z.object({ note: z.string().trim().min(3, 'Say what needs changing').max(2000) });
+
+const r = orgAssessmentRouter;
+// GET /org-assessments/templates -> { templates }  (published master templates to start from)
+r.get('/templates', validate({ query: templateQuery }), async (req, res) =>
+  res.json(await service.listTemplates(req.validated.query)),
+);
+// GET /org-assessments?status=&assessmentType=&search= -> { assessments, counts }
+r.get('/', validate({ query: listQuery }), async (req, res) =>
+  res.json(await service.list(req.auth, req.validated.query)),
+);
+// POST /org-assessments { templateId? , name, purpose, assessmentType, roleFamily, targetProficiency, durationMinutes, competencies, passMark }
+r.post('/', validate({ body: createSchema }), async (req, res) => {
+  res.status(201).json({ assessment: await service.create(req.auth, req.body) });
+});
+r.get('/:id', validate({ params: idParams }), async (req, res) => {
+  res.json({ assessment: await service.get(req.auth, req.validated.params.id) });
+});
+r.patch('/:id', validate({ params: idParams, body: updateSchema }), async (req, res) => {
+  res.json({ assessment: await service.update(req.auth, req.validated.params.id, req.body) });
+});
+r.delete('/:id', validate({ params: idParams }), async (req, res) => {
+  await service.remove(req.auth, req.validated.params.id);
+  res.status(204).end();
+});
+r.post('/:id/copy', validate({ params: idParams }), async (req, res) => {
+  res.status(201).json({ assessment: await service.copy(req.auth, req.validated.params.id) });
+});
+
+// Questions
+r.post('/:id/questions', validate({ params: idParams, body: createQuestionSchema }), async (req, res) => {
+  res.status(201).json({ question: await service.addQuestion(req.auth, req.validated.params.id, req.body) });
+});
+r.put(
+  '/:id/questions/order',
+  validate({ params: idParams, body: reorderQuestionsSchema }),
+  async (req, res) => {
+    res.json({
+      assessment: await service.reorderQuestions(req.auth, req.validated.params.id, req.body.questionIds),
+    });
+  },
+);
+r.patch(
+  '/:id/questions/:questionId',
+  validate({ params: questionParams, body: updateQuestionSchema }),
+  async (req, res) => {
+    const { id, questionId } = req.validated.params;
+    res.json({ question: await service.updateQuestion(req.auth, id, questionId, req.body) });
+  },
+);
+r.delete('/:id/questions/:questionId', validate({ params: questionParams }), async (req, res) => {
+  await service.deleteQuestion(req.auth, req.validated.params.id, req.validated.params.questionId);
+  res.status(204).end();
+});
+
+// Workflow: draft/returned -> submit -> awaiting_approval -> approve | return; approved -> retire
+r.post('/:id/submit', validate({ params: idParams }), async (req, res) => {
+  res.json({ assessment: await service.submit(req.auth, req.validated.params.id) });
+});
+r.post('/:id/approve', validate({ params: idParams }), async (req, res) => {
+  res.json({ assessment: await service.decide(req.auth, req.validated.params.id, true) });
+});
+r.post('/:id/return', validate({ params: idParams, body: returnSchema }), async (req, res) => {
+  res.json({ assessment: await service.decide(req.auth, req.validated.params.id, false, req.body.note) });
+});
+r.post('/:id/retire', validate({ params: idParams }), async (req, res) => {
+  res.json({ assessment: await service.retire(req.auth, req.validated.params.id) });
+});

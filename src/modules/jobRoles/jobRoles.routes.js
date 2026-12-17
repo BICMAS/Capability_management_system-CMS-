@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { z } from 'zod';
 import multer from 'multer';
 
 import { validate } from '../../middleware/validate.js';
@@ -139,3 +140,22 @@ jobRoleRouter.post(
 
 // POST /api/v1/job-roles/:id/profile/reopen  -> draft (to edit a submitted or published profile)
 jobRoleRouter.post('/:id/profile/reopen', canManage, validate({ params: idParams }), reviewController.reopen);
+
+const versionParams = z.object({
+  id: z.uuid({ error: 'Invalid id' }),
+  versionId: z.uuid({ error: 'Invalid version id' }),
+});
+// GET /api/v1/job-roles/:id/profile/versions -> { versions: [{ id, version, note, createdAt, createdBy, skillCount, snapshot }] }
+jobRoleRouter.get(
+  '/:id/profile/versions',
+  canView,
+  validate({ params: idParams }),
+  reviewController.versions,
+);
+// POST /api/v1/job-roles/:id/profile/versions/:versionId/restore -> { jobRole }  (as a draft)
+jobRoleRouter.post(
+  '/:id/profile/versions/:versionId/restore',
+  canManage,
+  validate({ params: versionParams }),
+  reviewController.restoreVersion,
+);

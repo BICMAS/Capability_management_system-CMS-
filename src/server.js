@@ -3,10 +3,12 @@ import { env } from './config/env.js';
 import { logger } from './lib/logger.js';
 import { prisma } from './lib/prisma.js';
 import { stopUsageMeter } from './lib/usageMeter.js';
+import { startCvBankPurge, stopCvBankPurge } from './modules/recruitment/cvBank.service.js';
 
 const app = createApp();
 
 const server = app.listen(env.PORT, () => {
+  startCvBankPurge(); // deletes CV bank entries whose consent has expired (hourly)
   logger.info(`BICMAS API listening on http://localhost:${env.PORT} (${env.NODE_ENV})`);
 });
 
@@ -18,6 +20,7 @@ async function shutdown(signal) {
 
   // Stop accepting new connections, then close the database pool.
   server.close(async () => {
+    stopCvBankPurge();
     await stopUsageMeter(); // write buffered API usage counts
     await prisma.$disconnect();
     logger.info('Shutdown complete');

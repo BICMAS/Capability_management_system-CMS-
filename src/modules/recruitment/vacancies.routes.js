@@ -1,0 +1,135 @@
+import { z } from 'zod';
+
+import { validate } from '../../middleware/validate.js';
+import { recruitmentRouter, today } from './common.js';
+import * as vacancies from './vacancies.service.js';
+import * as applications from './applications.service.js';
+
+const idParams = z.object({ id: z.uuid({ error: 'Invalid id' }) });
+const page = {
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(25),
+};
+const date = z.iso.date({ error: 'Use a date like 2027-01-31' });
+const money = z.number().int().min(0).max(100_000_000);
+
+const fields = {
+  title: z.string().trim().min(3, 'Give a title (at least 3 characters)').max(150),
+  description: z.string().trim().max(20000),
+  location: z.string().trim().max(200),
+  employmentType: z.enum(['full_time', 'part_time', 'contract', 'temporary', 'internship']),
+  workplace: z.enum(['on_site', 'hybrid', 'remote']),
+  salaryMin: money.nullable(),
+  salaryMax: money.nullable(),
+  currency: z.string().trim().length(3, 'Use a 3-letter currency code').toUpperCase().nullable(),
+  openings: z.number().int().min(1).max(500),
+  closingDate: date.refine((d) => d >= today(), 'The closing date has passed').nullable(),
+  jobRoleId: z.uuid().nullable(),
+  departmentId: z.uuid().nullable(),
+  assessmentId: z.uuid().nullable(),
+  hiringManagerUserId: z.uuid().nullable(),
+};
+const optional = Object.fromEntries(Object.entries(fields).map(([k, f]) => [k, f.optional()]));
+const createSchema = z.object(optional);
+const updateSchema = z
+  .object(optional)
+  .refine((v) => Object.values(v).some((x) => x !== undefined), 'Provide at least one field to update');
+const listQuery = z.object({
+  status: z
+    .enum(['draft', 'awaiting_approval', 'returned', 'approved', 'published', 'paused', 'closed'])
+    .optional(),
+  departmentId: z.uuid().optional(),
+  search: z.string().trim().max(150).optional(),
+  ...page,
+});
+const returnSchema = z.object({ note: z.string().trim().min(3, 'Say what needs changing').max(2000) });
+
+// Vacancies: /api/v1/vacancies (Talent Assessment feature). recruitment.view sees all; hiring
+// managers see their own; recruitment.manage changes them; recruitment.approve approves.
+export const vacancyRouter = recruitmentRouter();
+const v = vacancyRouter;
+v.get('/', validate({ query: listQuery }), async (req, res) =>
+  res.json(await vacancies.list(req.auth, req.validated.query)),
+);
+v.post('/', validate({ body: createSchema }), async (req, res) => {
+  res.status(201).json({ vacancy: await vacancies.create(req.auth, req.body) });
+});
+v.get('/:id', validate({ params: idParams }), async (req, res) => {
+  res.json({ vacancy: await vacancies.get(req.auth, req.validated.params.id) });
+});
+v.patch('/:id', validate({ params: idParams, body: updateSchema }), async (req, res) => {
+  res.json({ vacancy: await vacancies.update(req.auth, req.validated.params.id, req.body) });
+});
+v.delete('/:id', validate({ params: idParams }), async (req, res) => {
+  await vacancies.remove(req.auth, req.validated.params.id);
+  res.status(204).end();
+});
+v.post('/:id/submit', validate({ params: idParams }), async (req, res) => {
+  res.json({ vacancy: await vacancies.submit(req.auth, req.validated.params.id) });
+});
+v.post('/:id/approve', validate({ params: idParams }), async (req, res) => {
+  res.json({ vacancy: await vacancies.decide(req.auth, req.validated.params.id, true) });
+});
+v.post('/:id/return', validate({ params: idParams, body: returnSchema }), async (req, res) => {
+  res.json({ vacancy: await vacancies.decide(req.auth, req.validated.params.id, false, req.body.note) });
+});
+for (const action of ['publish', 'pause', 'close']) {
+  v.post(`/:id/${action}`, validate({ params: idParams }), async (req, res) => {
+    res.json({ vacancy: await vacancies.move(req.auth, req.validated.params.id, action) });
+  });
+}
+
+// Applications: /api/v1/applications
+const appListQuery = z.object({
+  vacancyId: z.uuid().optional(),
+  status: z.enum(vacancies.STAGES).optional(),
+  search: z.string().trim().max(200).optional(),
+  ...page,
+});
+const noteSchema = z.object({ text: z.string().trim().min(1, 'Write the note').max(5000) });
+const stageSchema = z.object({ status: z.enum(['new', 'screening', 'assessment', 'interview', 'offer']) });
+const decisionSchema = z.object({
+  decision: z.enum(['hired', 'rejected']),
+  note: z.string().trim().max(5000).optional(),
+  notifyCandidate: z.boolean().default(true),
+});
+const expiresInDays = z.number().int().min(1).max(30).default(7);
+const assessmentInvite = z.object({ assessmentId: z.uuid().optional(), expiresInDays });
+const interviewInvite = z.object({
+  questions: z
+    .array(z.string().trim().min(10, 'Each question needs at least 10 characters').max(1000))
+    .min(1, 'Add at least one question')
+    .max(10, 'Add at most 10 questions'),
+  expiresInDays,
+});
+
+export const applicationRouter = recruitmentRouter();
+const a = applicationRouter;
+// GET /applications?vacancyId=&status=&search=&page=&pageSize= -> { applications, pagination }
+a.get('/', validate({ query: appListQuery }), async (req, res) =>
+  res.json(await applications.list(req.auth, req.validated.query)),
+);
+a.get('/:id', validate({ params: idParams }), async (req, res) => {
+  res.json({ application: await applications.get(req.auth, req.validated.params.id) });
+});
+a.get('/:id/cv', validate({ params: idParams }), async (req, res) => {
+  const file = await applications.cv(req.auth, req.validated.params.id);
+  res.set('Content-Security-Policy', 'sandbox').type(file.mimeType).attachment(file.fileName).send(file.data);
+});
+a.post('/:id/notes', validate({ params: idParams, body: noteSchema }), async (req, res) => {
+  res
+    .status(201)
+    .json({ application: await applications.note(req.auth, req.validated.params.id, req.body.text) });
+});
+a.post('/:id/stage', validate({ params: idParams, body: stageSchema }), async (req, res) => {
+  res.json({ application: await applications.stage(req.auth, req.validated.params.id, req.body.status) });
+});
+a.post('/:id/decision', validate({ params: idParams, body: decisionSchema }), async (req, res) => {
+  res.json(await applications.decision(req.auth, req.validated.params.id, req.body));
+});
+a.post('/:id/assessment-invite', validate({ params: idParams, body: assessmentInvite }), async (req, res) => {
+  res.status(201).json(await applications.inviteToAssessment(req.auth, req.validated.params.id, req.body));
+});
+a.post('/:id/interview-invite', validate({ params: idParams, body: interviewInvite }), async (req, res) => {
+  res.status(201).json(await applications.inviteToInterview(req.auth, req.validated.params.id, req.body));
+});

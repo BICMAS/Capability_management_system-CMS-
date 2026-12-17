@@ -18,6 +18,11 @@ export const PERMISSIONS = Object.freeze({
   'employees.approve': 'Approve or reject employee changes submitted by someone else',
   'assessments.view': 'See every capability assessment in the organisation',
   'assessments.manage': 'Run assessment cycles: schedule, activate and close them',
+  'learning.manage': 'Manage the L&D library and allocate training to anyone',
+  'reports.view': 'See organisation insights: capability, gaps and learning',
+  'recruitment.view': 'See vacancies, applications, the recruitment assessment library and the CV bank',
+  'recruitment.manage': 'Create vacancies and recruitment assessments, move candidates on, invite and decide',
+  'recruitment.approve': 'Approve or return vacancies and recruitment assessments submitted by someone else',
 });
 
 export const PERMISSION_KEYS = Object.freeze(Object.keys(PERMISSIONS));

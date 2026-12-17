@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { env } from '../config/env.js';
 
@@ -14,6 +15,20 @@ export function signAccessToken(user) {
     issuer: ISSUER,
     algorithm: ALGORITHM,
     expiresIn: env.JWT_EXPIRES_IN,
+    // A unique ID, so sign-out can cancel this one token.
+    jwtid: randomUUID(),
+  });
+}
+
+/** A token for a support session: the super admin, inside one tenant, until the session expires. */
+export function signSupportToken(user, session) {
+  const seconds = Math.max(Math.floor((session.expiresAt.getTime() - Date.now()) / 1000), 1);
+  return jwt.sign({ org: session.organisationId, sup: session.id }, env.JWT_SECRET, {
+    subject: user.id,
+    issuer: ISSUER,
+    algorithm: ALGORITHM,
+    expiresIn: seconds,
+    jwtid: randomUUID(),
   });
 }
 

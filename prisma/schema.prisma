@@ -32,45 +32,73 @@ enum BillingCycle {
 // A customer organisation (tenant). All organisational data is scoped to one.
 // Only super admins create organisations; each gets an "Organisation Admin" system role.
 model Organisation {
-  id                String             @id @default(uuid()) @db.Uuid
+  id                  String             @id @default(uuid()) @db.Uuid
   // Legal entity name, e.g. "Acme Corp".
-  name              String
+  name                String
   // Human-friendly tenant ID shown in the directory, e.g. "FEE-8831-N31". Never changes.
-  reference         String             @unique
+  reference           String             @unique
   // Tenant URL slug (acme -> acme.bicmas.com). May be empty while the organisation is a draft.
-  slug              String?            @unique
-  subscriptionTier  SubscriptionTier?  @map("subscription_tier")
+  slug                String?            @unique
+  subscriptionTier    SubscriptionTier?  @map("subscription_tier")
   // Feature keys switched on for this tenant (catalogue in src/lib/subscriptionTiers.js).
   // Starts as the tier's defaults; super admins can add or remove features per customer.
-  features          String[]           @default([])
-  billingCycle      BillingCycle       @default(MONTHLY) @map("billing_cycle")
+  features            String[]           @default([])
+  billingCycle        BillingCycle       @default(MONTHLY) @map("billing_cycle")
   // Next renewal for ANNUAL billing (null for MONTHLY, and for annual drafts until provisioned).
-  renewalDate       DateTime?          @map("renewal_date") @db.Date
+  renewalDate         DateTime?          @map("renewal_date") @db.Date
   // Database shards allocated to this tenant (shown as "Infrastructure").
-  shardCount        Int                @default(1) @map("shard_count")
-  status            OrganisationStatus @default(ACTIVE)
+  shardCount          Int                @default(1) @map("shard_count")
+  status              OrganisationStatus @default(ACTIVE)
   // Deactivating an active organisation blocks every user in it from signing in.
-  isActive          Boolean            @default(true) @map("is_active")
+  isActive            Boolean            @default(true) @map("is_active")
   // Two-person approval of employee changes (new employees, imports, job role moves, removals).
-  employeeApprovals Boolean            @default(false) @map("employee_approvals")
+  employeeApprovals   Boolean            @default(false) @map("employee_approvals")
+  // Sign-in: a code by email after the password, and Microsoft (Entra ID) single sign-on.
+  mfaRequired         Boolean            @default(false) @map("mfa_required")
+  microsoftSso        Boolean            @default(false) @map("microsoft_sso")
+  microsoftTenantId   String?            @map("microsoft_tenant_id")
+  // Organisation settings: branding, contact, and the profile and skill rules.
+  contactEmail        String?            @map("contact_email")
+  logo                Bytes?
+  logoMimeType        String?            @map("logo_mime_type")
+  primaryColour       String?            @map("primary_colour")
+  accentColour        String?            @map("accent_colour")
+  // "approval_required" (a reviewer publishes) or "auto_publish" (submitting publishes).
+  profileVerification String             @default("approval_required") @map("profile_verification")
+  // "library_or_custom" or "library_only" (profile skills must come from the skills library).
+  skillAddition       String             @default("library_or_custom") @map("skill_addition")
+  // The organisation's names and descriptions for levels 1-7. Null: the SFIA defaults.
+  levelFramework      Json?              @map("level_framework")
   // Initial admin details saved with a draft. Cleared once the admin account is created.
-  draftAdminName    String?            @map("draft_admin_name")
-  draftAdminEmail   String?            @map("draft_admin_email")
-  provisionedAt     DateTime?          @map("provisioned_at")
-  createdAt         DateTime           @default(now()) @map("created_at")
-  updatedAt         DateTime           @updatedAt @map("updated_at")
+  draftAdminName      String?            @map("draft_admin_name")
+  draftAdminEmail     String?            @map("draft_admin_email")
+  provisionedAt       DateTime?          @map("provisioned_at")
+  createdAt           DateTime           @default(now()) @map("created_at")
+  updatedAt           DateTime           @updatedAt @map("updated_at")
 
-  users            User[]
-  roles            Role[]
-  usage            TenantUsage[]
-  departments      Department[]
-  jobRoles         JobRole[]
-  employees        Employee[]
-  capabilities     EmployeeCapability[]
-  workforceChanges WorkforceChange[]
-  avatarSessions   AvatarSession[]
-  assessmentCycles AssessmentCycle[]
-  assessments      Assessment[]
+  users             User[]
+  roles             Role[]
+  usage             TenantUsage[]
+  departments       Department[]
+  jobRoles          JobRole[]
+  employees         Employee[]
+  capabilities      EmployeeCapability[]
+  workforceChanges  WorkforceChange[]
+  avatarSessions    AvatarSession[]
+  assessmentCycles  AssessmentCycle[]
+  assessments       Assessment[]
+  skills            Skill[]
+  goals             Goal[]
+  personalEvidence  PersonalEvidence[]
+  notifications     Notification[]
+  learningResources LearningResource[]
+  trainingItems     TrainingItem[]
+  supportTickets    SupportTicket[]
+  supportSessions   SupportSession[]
+  orgAssessments    OrgAssessment[]
+  vacancies         Vacancy[]
+  applications      Application[]
+  cvBank            CvBankEntry[]
 
   @@map("organisations")
 }
@@ -96,25 +124,32 @@ model Role {
 }
 
 model User {
-  id             String    @id @default(uuid()) @db.Uuid
+  id               String    @id @default(uuid()) @db.Uuid
   // Null only for super admins, who sit above all organisations (enforced by a CHECK constraint).
-  organisationId String?   @map("organisation_id") @db.Uuid
-  isSuperAdmin   Boolean   @default(false) @map("is_super_admin")
-  roleId         String?   @map("role_id") @db.Uuid
+  organisationId   String?   @map("organisation_id") @db.Uuid
+  isSuperAdmin     Boolean   @default(false) @map("is_super_admin")
+  roleId           String?   @map("role_id") @db.Uuid
   // Stored lower-cased. Unique across the platform so login needs only email + password.
-  email          String    @unique
+  email            String    @unique
   // Null until the user sets a password from their invite email (or for SSO-only accounts, added later).
-  passwordHash   String?   @map("password_hash")
-  firstName      String    @map("first_name")
-  lastName       String    @map("last_name")
-  isActive       Boolean   @default(true) @map("is_active")
-  lastLoginAt    DateTime? @map("last_login_at")
-  createdAt      DateTime  @default(now()) @map("created_at")
-  updatedAt      DateTime  @updatedAt @map("updated_at")
+  passwordHash     String?   @map("password_hash")
+  firstName        String    @map("first_name")
+  lastName         String    @map("last_name")
+  isActive         Boolean   @default(true) @map("is_active")
+  lastLoginAt      DateTime? @map("last_login_at")
+  // Tokens issued before this stop working (set on password reset).
+  tokensValidAfter DateTime? @map("tokens_valid_after")
+  // Microsoft account object ID, recorded at the first Microsoft sign-in.
+  microsoftOid     String?   @unique @map("microsoft_oid")
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
 
   organisation         Organisation?        @relation(fields: [organisationId], references: [id], onDelete: Restrict)
   role                 Role?                @relation(fields: [roleId], references: [id], onDelete: Restrict)
   passwordTokens       PasswordSetupToken[]
+  revokedTokens        RevokedToken[]
+  mfaChallenges        MfaChallenge[]
+  notifications        Notification[]
   // The employee record this sign-in account belongs to, if any.
   employee             Employee?
   // Capabilities this user verified as a manager.
@@ -140,12 +175,47 @@ model PasswordSetupToken {
   tokenHash String    @unique @map("token_hash")
   expiresAt DateTime  @map("expires_at")
   usedAt    DateTime? @map("used_at")
+  // "invite" (set your password) or "reset" (forgot password).
+  purpose   String    @default("invite")
   createdAt DateTime  @default(now()) @map("created_at")
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
   @@map("password_setup_tokens")
+}
+
+/// Access tokens cancelled by sign-out, kept until they would have expired anyway.
+model RevokedToken {
+  jti       String   @id
+  userId    String   @map("user_id") @db.Uuid
+  expiresAt DateTime @map("expires_at")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("revoked_tokens")
+}
+
+/// A sign-in waiting for the emailed code. The token and code are stored only as hashes.
+model MfaChallenge {
+  id         String    @id @default(uuid()) @db.Uuid
+  userId     String    @map("user_id") @db.Uuid
+  tokenHash  String    @unique @map("token_hash")
+  codeHash   String    @map("code_hash")
+  expiresAt  DateTime  @map("expires_at")
+  attempts   Int       @default(0)
+  sends      Int       @default(1)
+  lastSentAt DateTime  @default(now()) @map("last_sent_at")
+  usedAt     DateTime? @map("used_at")
+  createdAt  DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("mfa_challenges")
 }
 
 // Authenticated API requests made by a tenant's users, counted per UTC hour.
@@ -182,6 +252,7 @@ model Department {
   organisation Organisation @relation(fields: [organisationId], references: [id], onDelete: Restrict)
   jobRoles     JobRole[]
   employees    Employee[]
+  vacancies    Vacancy[]
 
   @@unique([organisationId, name])
   @@map("departments")
@@ -226,11 +297,13 @@ model JobRole {
   createdAt            DateTime      @default(now()) @map("created_at")
   updatedAt            DateTime      @updatedAt @map("updated_at")
 
-  organisation Organisation   @relation(fields: [organisationId], references: [id], onDelete: Restrict)
-  department   Department     @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  organisation Organisation            @relation(fields: [organisationId], references: [id], onDelete: Restrict)
+  department   Department              @relation(fields: [departmentId], references: [id], onDelete: Restrict)
   employees    Employee[]
   skills       JobRoleSkill[]
   assessments  Assessment[]
+  versions     JobRoleProfileVersion[]
+  vacancies    Vacancy[]
 
   @@unique([departmentId, title])
   @@index([organisationId, status])
@@ -306,6 +379,9 @@ model Employee {
   capabilities  EmployeeCapability[]
   changes       WorkforceChange[]
   assessments   Assessment[]
+  goals         Goal[]
+  evidence      PersonalEvidence[]
+  training      TrainingItem[]
 
   @@unique([organisationId, employeeCode])
   @@unique([organisationId, email])
@@ -732,4 +808,478 @@ model AdjustmentRequest {
 
   @@index([assessmentId, createdAt])
   @@map("adjustment_requests")
+}
+
+/// The organisation's skills library.
+model Skill {
+  id             String   @id @default(uuid()) @db.Uuid
+  organisationId String   @map("organisation_id") @db.Uuid
+  name           String
+  // The name normalised (trimmed, single spaces, lower case): unique per organisation.
+  nameKey        String   @map("name_key")
+  category       String
+  description    String   @default("")
+  // An external code, e.g. a SFIA skill code. Gives the skill its skillKey when set.
+  ref            String?
+  isActive       Boolean  @default(true) @map("is_active")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  organisation Organisation @relation(fields: [organisationId], references: [id], onDelete: Restrict)
+
+  @@unique([organisationId, nameKey])
+  @@map("skills")
+}
+
+/// An employee's own growth goal.
+model Goal {
+  id             String    @id @default(uuid()) @db.Uuid
+  organisationId String    @map("organisation_id") @db.Uuid
+  employeeId     String    @map("employee_id") @db.Uuid
+  title          String
+  description    String    @default("")
+  skillKey       String?   @map("skill_key")
+  skillName      String?   @map("skill_name")
+  targetLevel    Int?      @map("target_level")
+  dueDate        DateTime? @map("due_date") @db.Date
+  // "active", "completed" or "cancelled".
+  status         String    @default("active")
+  progress       Int       @default(0)
+  progressNote   String?   @map("progress_note")
+  completedAt    DateTime? @map("completed_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  organisation Organisation       @relation(fields: [organisationId], references: [id], onDelete: Restrict)
+  employee     Employee           @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  evidence     PersonalEvidence[]
+
+  @@index([employeeId, status])
+  @@map("goals")
+}
+
+/// Evidence an employee keeps for their growth, outside an assessment.
+model PersonalEvidence {
+  id             String       @id @default(uuid()) @db.Uuid
+  organisationId String       @map("organisation_id") @db.Uuid
+  employeeId     String       @map("employee_id") @db.Uuid
+  goalId         String?      @map("goal_id") @db.Uuid
+  skillKey       String?      @map("skill_key")
+  skillName      String?      @map("skill_name")
+  title          String
+  kind           EvidenceKind
+  notes          String       @default("")
+  workDate       DateTime?    @map("work_date") @db.Date
+  createdAt      DateTime     @default(now()) @map("created_at")
+
+  organisation Organisation           @relation(fields: [organisationId], references: [id], onDelete: Restrict)
+  employee     Employee               @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  goal         Goal?                  @relation(fields: [goalId], references: [id], onDelete: SetNull)
+  files        PersonalEvidenceFile[]
+
+  @@index([employeeId, createdAt])
+  @@map("personal_evidence")
+}
+
+model PersonalEvidenceFile {
+  id         String   @id @default(uuid()) @db.Uuid
+  evidenceId String   @map("evidence_id") @db.Uuid
+  fileName   String   @map("file_name")
+  mimeType   String   @map("mime_type")
+  size       Int
+  data       Bytes
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  evidence PersonalEvidence @relation(fields: [evidenceId], references: [id], onDelete: Cascade)
+
+  @@index([evidenceId])
+  @@map("personal_evidence_files")
+}
+
+/// In-app notifications.
+model Notification {
+  id             String    @id @default(uuid()) @db.Uuid
+  organisationId String    @map("organisation_id") @db.Uuid
+  userId         String    @map("user_id") @db.Uuid
+  kind           String
+  title          String
+  body           String?
+  // Where the web app should go, e.g. /assessments/<id>.
+  link           String?
+  readAt         DateTime? @map("read_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+
+  organisation Organisation @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt, createdAt])
+  @@map("notifications")
+}
+
+/// A snapshot of a job role's skills profile, taken each time it is published.
+model JobRoleProfileVersion {
+  id          String   @id @default(uuid()) @db.Uuid
+  jobRoleId   String   @map("job_role_id") @db.Uuid
+  version     Int
+  // { title, overview, jobDescription, skills: [...] }
+  snapshot    Json
+  note        String?
+  createdById String?  @map("created_by_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  jobRole JobRole @relation(fields: [jobRoleId], references: [id], onDelete: Cascade)
+
+  @@unique([jobRoleId, version])
+  @@map("job_role_profile_versions")
+}
+
+/// The organisation's L&D library.
+model LearningResource {
+  id              String   @id @default(uuid()) @db.Uuid
+  organisationId  String   @map("organisation_id") @db.Uuid
+  title           String
+  provider        String   @default("")
+  // course, article, video, book, workshop or mentoring
+  type            String
+  url             String?
+  description     String   @default("")
+  durationMinutes Int?     @map("duration_minutes")
+  // The skills it develops (skillKey, and the name at the time).
+  skillKeys       String[] @default([]) @map("skill_keys")
+  skillNames      String[] @default([]) @map("skill_names")
+  // The level it takes a learner to (1-7), if stated.
+  level           Int?
+  isActive        Boolean  @default(true) @map("is_active")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  organisation Organisation   @relation(fields: [organisationId], references: [id], onDelete: Restrict)
+  training     TrainingItem[]
+
+  @@index([organisationId, isActive])
+  @@map("learning_resources")
+}
+
+/// Training allocated to an employee (the training plan).
+model TrainingItem {
+  id             String    @id @default(uuid()) @db.Uuid
+  organisationId String    @map("organisation_id") @db.Uuid
+  employeeId     String    @map("employee_id") @db.Uuid
+  resourceId     String?   @map("resource_id") @db.Uuid
+  title          String
+  skillKey       String?   @map("skill_key")
+  skillName      String?   @map("skill_name")
+  dueDate        DateTime? @map("due_date") @db.Date
+  // assigned, in_progress, completed or cancelled
+  status         String    @default("assigned")
+  notes          String?
+  assignedById   String?   @map("assigned_by_id") @db.Uuid
+  startedAt      DateTime? @map("started_at")
+  completedAt    DateTime? @map("completed_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  organisation Organisation      @relation(fields: [organisationId], references: [id], onDelete: Restrict)
+  employee     Employee          @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  resource     LearningResource? @relation(fields: [resourceId], references: [id], onDelete: SetNull)
+
+  @@index([organisationId, status])
+  @@index([employeeId])
+  @@map("training_items")
+}
+
+/// Every change made through the API, and every sign-in attempt.
+model AuditLog {
+  id               String   @id @default(uuid()) @db.Uuid
+  at               DateTime @default(now())
+  organisationId   String?  @map("organisation_id") @db.Uuid
+  actorUserId      String?  @map("actor_user_id") @db.Uuid
+  actorEmail       String?  @map("actor_email")
+  supportSessionId String?  @map("support_session_id") @db.Uuid
+  method           String
+  path             String
+  status           Int
+  ip               String?
+  userAgent        String?  @map("user_agent")
+
+  @@index([at])
+  @@index([organisationId, at])
+  @@index([actorUserId, at])
+  @@map("audit_logs")
+}
+
+model SupportTicket {
+  id             String    @id @default(uuid()) @db.Uuid
+  // e.g. "SUP-10042"
+  number         Int       @unique @default(autoincrement())
+  organisationId String    @map("organisation_id") @db.Uuid
+  subject        String
+  description    String
+  // low, normal, high or urgent
+  priority       String    @default("normal")
+  // open, in_progress, resolved or closed
+  status         String    @default("open")
+  contactEmail   String?   @map("contact_email")
+  createdById    String?   @map("created_by_id") @db.Uuid
+  resolvedAt     DateTime? @map("resolved_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  organisation Organisation     @relation(fields: [organisationId], references: [id], onDelete: Restrict)
+  sessions     SupportSession[]
+
+  @@index([status, createdAt])
+  @@map("support_tickets")
+}
+
+/// A super admin's time-limited access to one tenant.
+model SupportSession {
+  id             String    @id @default(uuid()) @db.Uuid
+  organisationId String    @map("organisation_id") @db.Uuid
+  superAdminId   String    @map("super_admin_id") @db.Uuid
+  ticketId       String?   @map("ticket_id") @db.Uuid
+  reason         String
+  // read_only or full
+  access         String    @default("read_only")
+  startedAt      DateTime  @default(now()) @map("started_at")
+  expiresAt      DateTime  @map("expires_at")
+  endedAt        DateTime? @map("ended_at")
+  endedById      String?   @map("ended_by_id") @db.Uuid
+
+  organisation Organisation   @relation(fields: [organisationId], references: [id], onDelete: Restrict)
+  ticket       SupportTicket? @relation(fields: [ticketId], references: [id], onDelete: SetNull)
+
+  @@index([organisationId, startedAt])
+  @@map("support_sessions")
+}
+
+/// The organisation's own assessment library for recruitment (may start from a master template).
+model OrgAssessment {
+  id                String    @id @default(uuid()) @db.Uuid
+  organisationId    String    @map("organisation_id") @db.Uuid
+  sourceTemplateId  String?   @map("source_template_id") @db.Uuid
+  name              String
+  purpose           String    @default("")
+  assessmentType    String    @map("assessment_type")
+  roleFamily        String    @map("role_family")
+  targetProficiency String    @map("target_proficiency")
+  durationMinutes   Int       @default(30) @map("duration_minutes")
+  competencies      String[]  @default([])
+  // Percentage needed to pass (null: no pass mark).
+  passMark          Int?      @map("pass_mark")
+  // draft, awaiting_approval, returned, approved or retired
+  status            String    @default("draft")
+  returnNote        String?   @map("return_note")
+  submittedAt       DateTime? @map("submitted_at")
+  submittedById     String?   @map("submitted_by_id") @db.Uuid
+  decidedAt         DateTime? @map("decided_at")
+  decidedById       String?   @map("decided_by_id") @db.Uuid
+  createdById       String?   @map("created_by_id") @db.Uuid
+  createdAt         DateTime  @default(now()) @map("created_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+
+  organisation Organisation            @relation(fields: [organisationId], references: [id], onDelete: Restrict)
+  questions    OrgAssessmentQuestion[]
+  vacancies    Vacancy[]
+  candidates   CandidateAssessment[]
+
+  @@index([organisationId, status])
+  @@map("org_assessments")
+}
+
+model OrgAssessmentQuestion {
+  id           String   @id @default(uuid()) @db.Uuid
+  assessmentId String   @map("assessment_id") @db.Uuid
+  position     Int
+  title        String
+  text         String
+  responseType String   @map("response_type")
+  competency   String
+  difficulty   String
+  rubric       String   @default("")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  assessment OrgAssessment         @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  options    OrgAssessmentOption[]
+
+  @@index([assessmentId, position])
+  @@map("org_assessment_questions")
+}
+
+model OrgAssessmentOption {
+  id         String  @id @default(uuid()) @db.Uuid
+  questionId String  @map("question_id") @db.Uuid
+  position   Int
+  text       String
+  isCorrect  Boolean @default(false) @map("is_correct")
+
+  question OrgAssessmentQuestion @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@unique([questionId, position])
+  @@map("org_assessment_options")
+}
+
+model Vacancy {
+  id                  String    @id @default(uuid()) @db.Uuid
+  organisationId      String    @map("organisation_id") @db.Uuid
+  jobRoleId           String?   @map("job_role_id") @db.Uuid
+  departmentId        String?   @map("department_id") @db.Uuid
+  assessmentId        String?   @map("assessment_id") @db.Uuid
+  hiringManagerUserId String?   @map("hiring_manager_user_id") @db.Uuid
+  title               String
+  description         String    @default("")
+  location            String    @default("")
+  // full_time, part_time, contract, temporary or internship
+  employmentType      String    @default("full_time") @map("employment_type")
+  // on_site, hybrid or remote
+  workplace           String    @default("on_site")
+  salaryMin           Int?      @map("salary_min")
+  salaryMax           Int?      @map("salary_max")
+  currency            String?
+  openings            Int       @default(1)
+  closingDate         DateTime? @map("closing_date") @db.Date
+  // draft, awaiting_approval, returned, approved, published, paused or closed
+  status              String    @default("draft")
+  returnNote          String?   @map("return_note")
+  submittedAt         DateTime? @map("submitted_at")
+  submittedById       String?   @map("submitted_by_id") @db.Uuid
+  decidedAt           DateTime? @map("decided_at")
+  decidedById         String?   @map("decided_by_id") @db.Uuid
+  publishedAt         DateTime? @map("published_at")
+  closedAt            DateTime? @map("closed_at")
+  createdById         String?   @map("created_by_id") @db.Uuid
+  createdAt           DateTime  @default(now()) @map("created_at")
+  updatedAt           DateTime  @updatedAt @map("updated_at")
+
+  organisation Organisation   @relation(fields: [organisationId], references: [id], onDelete: Restrict)
+  jobRole      JobRole?       @relation(fields: [jobRoleId], references: [id], onDelete: SetNull)
+  department   Department?    @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  assessment   OrgAssessment? @relation(fields: [assessmentId], references: [id], onDelete: SetNull)
+  applications Application[]
+
+  @@index([organisationId, status])
+  @@map("vacancies")
+}
+
+model Application {
+  id              String   @id @default(uuid()) @db.Uuid
+  organisationId  String   @map("organisation_id") @db.Uuid
+  vacancyId       String   @map("vacancy_id") @db.Uuid
+  fullName        String   @map("full_name")
+  // Stored lower-cased; one application per email per vacancy.
+  email           String
+  phone           String?
+  coverLetter     String   @default("") @map("cover_letter")
+  cvFileName      String?  @map("cv_file_name")
+  cvMimeType      String?  @map("cv_mime_type")
+  cv              Bytes?
+  // When the candidate agreed to their data being processed for this vacancy.
+  consentAt       DateTime @map("consent_at")
+  // new, screening, assessment, interview, offer, hired, rejected or withdrawn
+  status          String   @default("new")
+  assessmentScore Int?     @map("assessment_score")
+  // If the candidate came from the CV bank.
+  cvBankEntryId   String?  @map("cv_bank_entry_id") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  organisation Organisation          @relation(fields: [organisationId], references: [id], onDelete: Restrict)
+  vacancy      Vacancy               @relation(fields: [vacancyId], references: [id], onDelete: Cascade)
+  notes        ApplicationNote[]
+  assessments  CandidateAssessment[]
+  interviews   CandidateInterview[]
+
+  @@unique([vacancyId, email])
+  @@index([organisationId, status])
+  @@map("applications")
+}
+
+model ApplicationNote {
+  id            String   @id @default(uuid()) @db.Uuid
+  applicationId String   @map("application_id") @db.Uuid
+  authorId      String?  @map("author_id") @db.Uuid
+  authorName    String   @map("author_name")
+  // note or decision
+  kind          String   @default("note")
+  text          String
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  application Application @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+
+  @@index([applicationId, createdAt])
+  @@map("application_notes")
+}
+
+/// An assessment sent to a candidate: a public link (token stored hashed).
+model CandidateAssessment {
+  id            String    @id @default(uuid()) @db.Uuid
+  applicationId String    @map("application_id") @db.Uuid
+  assessmentId  String    @map("assessment_id") @db.Uuid
+  tokenHash     String    @unique @map("token_hash")
+  expiresAt     DateTime  @map("expires_at")
+  startedAt     DateTime? @map("started_at")
+  submittedAt   DateTime? @map("submitted_at")
+  // { [questionId]: optionId }
+  answers       Json      @default("{}")
+  score         Int?
+  correct       Int?
+  total         Int?
+  createdAt     DateTime  @default(now()) @map("created_at")
+
+  application Application   @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  assessment  OrgAssessment @relation(fields: [assessmentId], references: [id], onDelete: Restrict)
+
+  @@index([applicationId])
+  @@map("candidate_assessments")
+}
+
+/// A written interview sent to a candidate: a public link (token stored hashed).
+model CandidateInterview {
+  id            String    @id @default(uuid()) @db.Uuid
+  applicationId String    @map("application_id") @db.Uuid
+  tokenHash     String    @unique @map("token_hash")
+  expiresAt     DateTime  @map("expires_at")
+  // [{ id, text }]
+  questions     Json
+  // { [questionId]: text }
+  answers       Json      @default("{}")
+  consentAt     DateTime? @map("consent_at")
+  submittedAt   DateTime? @map("submitted_at")
+  createdAt     DateTime  @default(now()) @map("created_at")
+
+  application Application @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+
+  @@index([applicationId])
+  @@map("candidate_interviews")
+}
+
+/// Candidates who agreed to be kept on file. Deleted automatically when consent expires.
+model CvBankEntry {
+  id                String    @id @default(uuid()) @db.Uuid
+  organisationId    String    @map("organisation_id") @db.Uuid
+  fullName          String    @map("full_name")
+  email             String
+  phone             String?
+  skills            String[]  @default([])
+  notes             String    @default("")
+  cvFileName        String?   @map("cv_file_name")
+  cvMimeType        String?   @map("cv_mime_type")
+  cv                Bytes?
+  // application (ticked when applying) or manual (added by a recruiter with the candidate's consent)
+  source            String
+  sourceVacancyId   String?   @map("source_vacancy_id") @db.Uuid
+  consentAt         DateTime  @map("consent_at")
+  consentUntil      DateTime  @map("consent_until")
+  withdrawTokenHash String    @unique @map("withdraw_token_hash")
+  lastInvitedAt     DateTime? @map("last_invited_at")
+  createdById       String?   @map("created_by_id") @db.Uuid
+  createdAt         DateTime  @default(now()) @map("created_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+
+  organisation Organisation @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+
+  @@unique([organisationId, email])
+  @@index([consentUntil])
+  @@map("cv_bank")
 }

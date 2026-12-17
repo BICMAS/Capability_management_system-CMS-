@@ -1,4 +1,5 @@
 import { prisma } from '../../lib/prisma.js';
+import { notify } from '../../lib/notify.js';
 import { AppError } from '../../utils/AppError.js';
 
 /**
@@ -485,6 +486,12 @@ export async function submit(auth, id) {
   if (done.count === 0)
     throw new AppError(409, 'ALREADY_SUBMITTED', 'The self-assessment has already been submitted');
   await logEvent(id, auth, 'Self-assessment submitted');
+  await notify(assessment.organisationId, [assessment.reviewerUserId], {
+    kind: 'assessment_submitted',
+    title: `${assessment.employeeName} submitted their self-assessment`,
+    body: 'It is ready for your review.',
+    link: `/assessments/${id}`,
+  });
   return getAssessment(auth, id);
 }
 
@@ -601,6 +608,14 @@ export async function decide(auth, id, skillId, input) {
     `${label}: ${item.name}`,
     level !== null ? `Level ${level}${late ? ' (late)' : ''}` : null,
   );
+  if (input.decision === 'more_evidence') {
+    await notify(assessment.organisationId, [assessment.employee.userId], {
+      kind: 'more_evidence_requested',
+      title: `More evidence requested: ${item.name}`,
+      body: input.feedback,
+      link: `/assessments/${id}`,
+    });
+  }
   return getAssessment(auth, id);
 }
 
@@ -671,6 +686,11 @@ export async function grantExtension(auth, id, { until, reason }) {
     },
   });
   await logEvent(id, auth, 'Deadline extended', `To ${until}: ${reason}`);
+  await notify(assessment.organisationId, [assessment.employee.userId], {
+    kind: 'deadline_extended',
+    title: `Your self-assessment deadline is now ${until}`,
+    link: `/assessments/${id}`,
+  });
   return getAssessment(auth, id);
 }
 
@@ -726,6 +746,12 @@ export async function changeReviewer(auth, id, { reviewerUserId, reason }) {
   if (!next) throw new AppError(422, 'NOT_A_REVIEWER_OPTION', 'Choose someone from the reviewer options');
   await prisma.assessment.update({ where: { id }, data: { reviewerUserId } });
   await logEvent(id, auth, 'Reviewer changed', `To ${next.name}: ${reason}`);
+  await notify(assessment.organisationId, [reviewerUserId], {
+    kind: 'reviewer_assigned',
+    title: `You are now reviewing ${assessment.employeeName}'s assessment`,
+    body: reason,
+    link: `/assessments/${id}`,
+  });
   return getAssessment(auth, id);
 }
 
@@ -736,6 +762,12 @@ export async function requestAdjustment(auth, id, request) {
     throw new AppError(409, 'CYCLE_NOT_ACTIVE', 'This assessment cycle is not open');
   await prisma.adjustmentRequest.create({ data: { assessmentId: id, request } });
   await logEvent(id, auth, 'Reasonable adjustment requested');
+  await notify(assessment.organisationId, [assessment.reviewerUserId], {
+    kind: 'adjustment_requested',
+    title: `${assessment.employeeName} asked for a reasonable adjustment`,
+    body: request,
+    link: `/assessments/${id}`,
+  });
   return getAssessment(auth, id);
 }
 
@@ -754,6 +786,12 @@ export async function respondAdjustment(auth, id, index, text) {
   });
   if (done.count === 0) throw new AppError(409, 'ALREADY_ANSWERED', 'This request has already been answered');
   await logEvent(id, auth, 'Reasonable adjustment answered');
+  await notify(assessment.organisationId, [assessment.employee.userId], {
+    kind: 'adjustment_answered',
+    title: 'Your adjustment request has been answered',
+    body: text,
+    link: `/assessments/${id}`,
+  });
   return getAssessment(auth, id);
 }
 
@@ -871,6 +909,12 @@ export async function assignSecondReviewer(auth, id, skillId, reviewerUserId) {
     data: { disagreementReviewerId: reviewerUserId },
   });
   await logEvent(id, auth, `Second reviewer assigned: ${item.name}`, name(user));
+  await notify(assessment.organisationId, [reviewerUserId], {
+    kind: 'second_review_assigned',
+    title: `Second review: ${assessment.employeeName}, ${item.name}`,
+    body: item.disagreementReason,
+    link: `/assessments/${id}`,
+  });
   return getAssessment(auth, id);
 }
 
@@ -914,5 +958,11 @@ export async function secondReviewDecision(auth, id, skillId, input) {
     await syncCapabilities(tx, assessment, [{ ...item, current: { level } }], auth.userId);
   });
   await logEvent(id, auth, `Second review: ${item.name}`, `Level ${level} (${outcome})`);
+  await notify(assessment.organisationId, [assessment.employee.userId], {
+    kind: 'second_review_decided',
+    title: `Second review of ${item.name}: level ${level} (${outcome})`,
+    body: input.feedback,
+    link: `/assessments/${id}`,
+  });
   return getAssessment(auth, id);
 }

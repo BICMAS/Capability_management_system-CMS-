@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { importStructure, importStructureSchema } from './import.service.js';
 
 import { validate } from '../../middleware/validate.js';
 import { authenticate, requirePermission } from '../../middleware/auth.js';
@@ -57,3 +58,9 @@ structureRouter.delete(
   validate({ params: idParams }),
   controller.deleteDepartment,
 );
+
+// POST /api/v1/org/import  { departments: [{ name, shortName?, isCore? }], jobRoles: [{ title, department, overview? }], dryRun? }
+//   -> { valid, departments: { created, existing }, jobRoles: { created, existing }, errors }
+structureRouter.post('/import', canManage, validate({ body: importStructureSchema }), async (req, res) => {
+  res.json(await importStructure(req.auth.organisationId, req.body));
+});

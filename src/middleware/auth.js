@@ -1,6 +1,6 @@
 import { verifyAccessToken } from '../lib/jwt.js';
 import { prisma } from '../lib/prisma.js';
-import { effectivePermissions } from '../lib/permissions.js';
+import { effectivePermissions, PERMISSION_KEYS } from '../lib/permissions.js';
 import { AppError } from '../utils/AppError.js';
 import { recordRequest } from '../lib/usageMeter.js';
 
@@ -34,24 +34,91 @@ export async function authenticate(req, _res, next) {
       isActive: true,
       organisation: { select: { isActive: true, features: true } },
       role: { select: { isSystem: true, permissions: true } },
+      tokensValidAfter: true,
+      // Signed out? (Only this token's ID is looked up.)
+      revokedTokens: payload.jti ? { where: { jti: payload.jti }, select: { jti: true }, take: 1 } : false,
     },
   });
 
   if (!user || !user.isActive || (user.organisation && !user.organisation.isActive)) {
     return next(AppError.unauthorized('Account is no longer active'));
   }
+  if (user.revokedTokens?.length) return next(AppError.unauthorized('You have signed out. Sign in again.'));
+  // Tokens issued before a password reset stop working (iat is in whole seconds).
+  if (
+    user.tokensValidAfter &&
+    payload.iat * 1000 < Math.floor(user.tokensValidAfter.getTime() / 1000) * 1000
+  ) {
+    return next(AppError.unauthorized('Your password was changed. Sign in again.'));
+  }
+
+  // A super admin's support session token: acts inside one tenant until the session ends.
+  if (payload.sup) return supportSession(req, payload, user, next);
 
   // Tenant usage for the super admin dashboard (super admins have no organisation and are not counted).
   recordRequest(user.organisationId);
 
   req.auth = {
     userId: user.id,
+    token: { jti: payload.jti ?? null, exp: payload.exp },
     organisationId: user.organisationId,
     isSuperAdmin: user.isSuperAdmin,
     isOrgAdmin: Boolean(user.role?.isSystem),
     permissions: effectivePermissions(user.role),
     features: user.organisation?.features ?? [],
   };
+  return next();
+}
+
+const READ_METHODS = ['GET', 'HEAD', 'OPTIONS'];
+
+/**
+ * Support access (POST /platform/support/sessions): the super admin sees the tenant as its
+ * organisation admin would. A read_only session can't change anything; every request is audited
+ * with the session id. Ending or expiring the session stops the token.
+ */
+async function supportSession(req, payload, user, next) {
+  const session = await prisma.supportSession.findUnique({
+    where: { id: payload.sup },
+    select: {
+      id: true,
+      organisationId: true,
+      superAdminId: true,
+      access: true,
+      expiresAt: true,
+      endedAt: true,
+      organisation: { select: { isActive: true, features: true } },
+    },
+  });
+  if (
+    !session ||
+    !user.isSuperAdmin ||
+    session.superAdminId !== user.id ||
+    session.endedAt ||
+    session.expiresAt <= new Date()
+  ) {
+    return next(AppError.unauthorized('This support session has ended'));
+  }
+  req.auth = {
+    userId: user.id,
+    token: { jti: payload.jti ?? null, exp: payload.exp },
+    organisationId: session.organisationId,
+    isSuperAdmin: false,
+    isOrgAdmin: true,
+    permissions: [...PERMISSION_KEYS],
+    features: session.organisation.features,
+    supportSessionId: session.id,
+    supportAccess: session.access,
+  };
+  // Checked after req.auth is set, so the refused attempt is audited against the session.
+  const path = req.originalUrl.split('?')[0];
+  if (
+    session.access === 'read_only' &&
+    !READ_METHODS.includes(req.method) &&
+    path !== '/api/v1/auth/logout'
+  ) {
+    return next(new AppError(403, 'SUPPORT_READ_ONLY', 'This support session is read-only'));
+  }
   return next();
 }
 

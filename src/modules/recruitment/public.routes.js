@@ -1,0 +1,427 @@
+import { Router } from 'express';
+import { rateLimit } from 'express-rate-limit';
+import { z } from 'zod';
+
+import { prisma } from '../../lib/prisma.js';
+import { env } from '../../config/env.js';
+import { validate } from '../../middleware/validate.js';
+import { AppError } from '../../utils/AppError.js';
+import { isUniqueViolation } from '../../utils/prismaErrors.js';
+import { logoUrlOf } from '../settings/settings.service.js';
+import { FEATURE, cvUpload, hashOf, emailCandidate, firstNameOf, day, today } from './common.js';
+import { tellRecruiters, isLate, GRACE_MS } from './applications.service.js';
+import * as cvBank from './cvBank.service.js';
+
+// Public candidate pages (no sign-in): the careers page and applying, and the token links in
+// candidate emails (assessment, written interview, removing CV bank details).
+export const publicRecruitmentRouter = Router();
+
+const limiter = (limit) =>
+  rateLimit({
+    windowMs: 60 * 1000,
+    limit,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    skip: () => env.isTest,
+    handler: (_req, _res, next) =>
+      next(new AppError(429, 'TOO_MANY_REQUESTS', 'Too many requests. Try again in a minute.')),
+  });
+const reads = limiter(120);
+const applies = limiter(10); // applications: 10 a minute per IP
+const writes = limiter(30); // candidate links
+
+const slugParams = z.object({ slug: z.string().trim().toLowerCase().min(1).max(60) });
+const vacancyParams = slugParams.extend({ id: z.uuid({ error: 'Vacancy not found' }) });
+const tokenParams = z.object({ token: z.string().min(20).max(200) });
+
+/** An active organisation with recruitment switched on. */
+async function careersOrg(slug) {
+  const org = await prisma.organisation.findUnique({
+    where: { slug },
+    select: {
+      id: true,
+      slug: true,
+      name: true,
+      status: true,
+      features: true,
+      logoMimeType: true,
+      updatedAt: true,
+      primaryColour: true,
+      accentColour: true,
+    },
+  });
+  if (!org || org.status !== 'ACTIVE' || !org.features.includes(FEATURE)) {
+    throw new AppError(404, 'NOT_FOUND', 'No careers page here');
+  }
+  return org;
+}
+
+const openWhere = (organisationId) => ({
+  organisationId,
+  status: 'published',
+  OR: [{ closingDate: null }, { closingDate: { gte: new Date(`${today()}T00:00:00Z`) } }],
+});
+
+const publicVacancy = (v, full) => ({
+  id: v.id,
+  title: v.title,
+  location: v.location,
+  employmentType: v.employmentType,
+  workplace: v.workplace,
+  salary: v.salaryMin || v.salaryMax ? { min: v.salaryMin, max: v.salaryMax, currency: v.currency } : null,
+  closingDate: day(v.closingDate),
+  department: v.department?.name ?? null,
+  publishedAt: v.publishedAt,
+  ...(full && { description: v.description, hasAssessment: Boolean(v.assessmentId) }),
+});
+
+// GET /public/careers/:slug -> { organisation: { name, logoUrl, primaryColour, accentColour }, vacancies }
+publicRecruitmentRouter.get('/careers/:slug', reads, validate({ params: slugParams }), async (req, res) => {
+  const org = await careersOrg(req.validated.params.slug);
+  const vacancies = await prisma.vacancy.findMany({
+    where: openWhere(org.id),
+    include: { department: { select: { name: true } } },
+    orderBy: { publishedAt: 'desc' },
+  });
+  res.json({
+    organisation: {
+      name: org.name,
+      logoUrl: logoUrlOf(org),
+      primaryColour: org.primaryColour,
+      accentColour: org.accentColour,
+    },
+    vacancies: vacancies.map((v) => publicVacancy(v)),
+  });
+});
+
+// GET /public/careers/:slug/vacancies/:id -> { organisation, vacancy }
+publicRecruitmentRouter.get(
+  '/careers/:slug/vacancies/:id',
+  reads,
+  validate({ params: vacancyParams }),
+  async (req, res) => {
+    const org = await careersOrg(req.validated.params.slug);
+    const v = await prisma.vacancy.findFirst({
+      where: { id: req.validated.params.id, ...openWhere(org.id) },
+      include: { department: { select: { name: true } } },
+    });
+    if (!v) throw new AppError(404, 'NOT_FOUND', 'This vacancy is closed or does not exist');
+    res.json({
+      organisation: {
+        name: org.name,
+        logoUrl: logoUrlOf(org),
+        primaryColour: org.primaryColour,
+        accentColour: org.accentColour,
+      },
+      vacancy: publicVacancy(v, true),
+    });
+  },
+);
+
+const yes = z.preprocess((v) => v === true || v === 'true', z.boolean());
+const applySchema = z.object({
+  fullName: z.string().trim().min(2, 'Enter your full name').max(150),
+  email: z.email({ error: 'Enter a valid email address' }).trim().toLowerCase().max(254),
+  phone: z.string().trim().max(40).optional(),
+  coverLetter: z.string().trim().max(10000).default(''),
+  consent: yes.refine((v) => v, 'Agree to your data being used for this application'),
+  keepOnFile: yes.default(false),
+});
+
+// POST /public/careers/:slug/vacancies/:id/apply  (multipart: fullName, email, phone?, coverLetter?,
+//   consent=true, keepOnFile?, cv: PDF or Word up to 5 MB) -> 201 { applicationId }
+publicRecruitmentRouter.post(
+  '/careers/:slug/vacancies/:id/apply',
+  applies,
+  cvUpload,
+  validate({ params: vacancyParams, body: applySchema }),
+  async (req, res) => {
+    const org = await careersOrg(req.validated.params.slug);
+    const v = await prisma.vacancy.findFirst({
+      where: { id: req.validated.params.id, ...openWhere(org.id) },
+      select: { id: true, title: true },
+    });
+    if (!v) throw new AppError(404, 'NOT_FOUND', 'This vacancy is closed or does not exist');
+    if (!req.file) throw AppError.badRequest('Attach your CV');
+    const { keepOnFile, consent: _consent, ...data } = req.body;
+    const bankEntry = await prisma.cvBankEntry.findUnique({
+      where: { organisationId_email: { organisationId: org.id, email: data.email } },
+      select: { id: true },
+    });
+    let application;
+    try {
+      application = await prisma.application.create({
+        data: {
+          ...data,
+          organisationId: org.id,
+          vacancyId: v.id,
+          consentAt: new Date(),
+          cv: req.file.buffer,
+          cvFileName: req.file.originalname.slice(0, 200),
+          cvMimeType: req.file.mimetype,
+          cvBankEntryId: bankEntry?.id ?? null,
+        },
+        select: { id: true },
+      });
+    } catch (err) {
+      if (isUniqueViolation(err))
+        throw new AppError(409, 'ALREADY_APPLIED', 'You have already applied for this role');
+      throw err;
+    }
+    if (keepOnFile) {
+      await cvBank.keep(org.id, { ...data, cv: req.file, source: 'application', sourceVacancyId: v.id });
+    }
+    emailCandidate(
+      data.email,
+      {
+        subject: `${org.name}: we received your application`,
+        heading: 'Application received',
+        firstName: firstNameOf(data.fullName),
+        paragraphs: [
+          `Thank you for applying for ${v.title} at ${org.name}. We will be in touch about the next steps.`,
+        ],
+      },
+      'application_received',
+    );
+    await tellRecruiters(org.id, v.id, {
+      kind: 'application_received',
+      title: `New application for ${v.title} from ${data.fullName}`,
+      link: `/recruitment/applications/${application.id}`,
+    });
+    res.status(201).json({ applicationId: application.id, keptOnFile: keepOnFile });
+  },
+);
+
+// --- Candidate assessment ------------------------------------------------------------------------
+
+async function candidateAssessment(token) {
+  const c = await prisma.candidateAssessment.findUnique({
+    where: { tokenHash: hashOf(token) },
+    include: {
+      assessment: { select: { id: true, name: true, purpose: true, durationMinutes: true } },
+      application: {
+        select: {
+          id: true,
+          fullName: true,
+          organisationId: true,
+          vacancyId: true,
+          status: true,
+          vacancy: { select: { title: true, organisation: { select: { name: true } } } },
+        },
+      },
+    },
+  });
+  if (!c) throw new AppError(404, 'NOT_FOUND', 'This link is not valid');
+  return c;
+}
+
+const endsAtOf = (c) =>
+  c.startedAt ? new Date(c.startedAt.getTime() + c.assessment.durationMinutes * 60 * 1000) : null;
+const stateOf = (c) =>
+  c.submittedAt
+    ? 'submitted'
+    : c.expiresAt <= new Date()
+      ? 'expired'
+      : c.startedAt
+        ? 'in_progress'
+        : 'not_started';
+
+async function candidateQuestions(assessmentId) {
+  const qs = await prisma.orgAssessmentQuestion.findMany({
+    where: { assessmentId },
+    include: { options: { select: { id: true, text: true }, orderBy: { position: 'asc' } } },
+    orderBy: [{ position: 'asc' }, { createdAt: 'asc' }],
+  });
+  // The correct answer is never sent to the candidate.
+  return qs.map((q, i) => ({
+    id: q.id,
+    number: i + 1,
+    title: q.title,
+    text: q.text,
+    responseType: q.responseType,
+    options: q.options,
+  }));
+}
+
+function assessmentView(c, questions) {
+  return {
+    organisation: c.application.vacancy.organisation.name,
+    vacancy: c.application.vacancy.title,
+    candidate: firstNameOf(c.application.fullName),
+    assessment: {
+      name: c.assessment.name,
+      purpose: c.assessment.purpose,
+      durationMinutes: c.assessment.durationMinutes,
+    },
+    state: stateOf(c),
+    expiresAt: c.expiresAt,
+    startedAt: c.startedAt,
+    endsAt: endsAtOf(c),
+    ...(questions && { questions }),
+  };
+}
+
+// GET /public/assessments/:token -> { organisation, vacancy, assessment, state, expiresAt, startedAt, endsAt, questions? }
+publicRecruitmentRouter.get(
+  '/assessments/:token',
+  reads,
+  validate({ params: tokenParams }),
+  async (req, res) => {
+    const c = await candidateAssessment(req.validated.params.token);
+    const showQuestions = stateOf(c) === 'in_progress';
+    res.json(assessmentView(c, showQuestions ? await candidateQuestions(c.assessmentId) : undefined));
+  },
+);
+
+// POST /public/assessments/:token/start -> the questions; the timer starts now
+publicRecruitmentRouter.post(
+  '/assessments/:token/start',
+  writes,
+  validate({ params: tokenParams }),
+  async (req, res) => {
+    const c = await candidateAssessment(req.validated.params.token);
+    const state = stateOf(c);
+    if (state === 'submitted')
+      throw new AppError(409, 'ALREADY_SUBMITTED', 'You have already completed this assessment');
+    if (state === 'expired') throw new AppError(410, 'LINK_EXPIRED', 'This link has expired');
+    if (!c.startedAt) {
+      await prisma.candidateAssessment.updateMany({
+        where: { id: c.id, startedAt: null },
+        data: { startedAt: new Date() },
+      });
+    }
+    const fresh = await candidateAssessment(req.validated.params.token);
+    res.json(assessmentView(fresh, await candidateQuestions(c.assessmentId)));
+  },
+);
+
+const answersSchema = z.object({ answers: z.record(z.uuid(), z.uuid()).default({}) });
+
+// POST /public/assessments/:token/submit { answers: { [questionId]: optionId } } -> { submitted: true }
+publicRecruitmentRouter.post(
+  '/assessments/:token/submit',
+  writes,
+  validate({ params: tokenParams, body: answersSchema }),
+  async (req, res) => {
+    const c = await candidateAssessment(req.validated.params.token);
+    if (c.submittedAt)
+      throw new AppError(409, 'ALREADY_SUBMITTED', 'You have already completed this assessment');
+    if (!c.startedAt) throw new AppError(409, 'NOT_STARTED', 'Start the assessment first');
+    // Expired links still accept answers within the timer (plus grace) of a started attempt.
+    if (c.expiresAt <= new Date() && Date.now() > endsAtOf(c).getTime() + GRACE_MS) {
+      throw new AppError(410, 'LINK_EXPIRED', 'This link has expired');
+    }
+    const questions = await prisma.orgAssessmentQuestion.findMany({
+      where: { assessmentId: c.assessmentId },
+      select: { id: true, options: { select: { id: true, isCorrect: true } } },
+    });
+    const answers = {};
+    let correct = 0;
+    for (const q of questions) {
+      const chosen = req.body.answers[q.id];
+      if (!chosen) continue;
+      const option = q.options.find((o) => o.id === chosen);
+      if (!option) throw AppError.badRequest('One of the answers is not an option of its question');
+      answers[q.id] = chosen;
+      if (option.isCorrect) correct += 1;
+    }
+    const total = questions.length;
+    const score = total ? Math.round((correct / total) * 100) : 0;
+    const done = await prisma.candidateAssessment.updateMany({
+      where: { id: c.id, submittedAt: null },
+      data: { submittedAt: new Date(), answers, correct, total, score },
+    });
+    if (!done.count)
+      throw new AppError(409, 'ALREADY_SUBMITTED', 'You have already completed this assessment');
+    await prisma.application.update({ where: { id: c.application.id }, data: { assessmentScore: score } });
+    const late = isLate({ startedAt: c.startedAt, submittedAt: new Date() }, c.assessment.durationMinutes);
+    await tellRecruiters(c.application.organisationId, c.application.vacancyId, {
+      kind: 'candidate_assessment_completed',
+      title: `${c.application.fullName} completed "${c.assessment.name}": ${score}%${late ? ' (late)' : ''}`,
+      link: `/recruitment/applications/${c.application.id}`,
+    });
+    res.json({ submitted: true });
+  },
+);
+
+// --- Candidate written interview ------------------------------------------------------------------
+
+async function candidateInterview(token) {
+  const i = await prisma.candidateInterview.findUnique({
+    where: { tokenHash: hashOf(token) },
+    include: {
+      application: {
+        select: {
+          id: true,
+          fullName: true,
+          organisationId: true,
+          vacancyId: true,
+          vacancy: { select: { title: true, organisation: { select: { name: true } } } },
+        },
+      },
+    },
+  });
+  if (!i) throw new AppError(404, 'NOT_FOUND', 'This link is not valid');
+  return i;
+}
+
+// GET /public/interviews/:token -> { organisation, vacancy, state, expiresAt, questions }
+publicRecruitmentRouter.get(
+  '/interviews/:token',
+  reads,
+  validate({ params: tokenParams }),
+  async (req, res) => {
+    const i = await candidateInterview(req.validated.params.token);
+    res.json({
+      organisation: i.application.vacancy.organisation.name,
+      vacancy: i.application.vacancy.title,
+      candidate: firstNameOf(i.application.fullName),
+      state: i.submittedAt ? 'submitted' : i.expiresAt <= new Date() ? 'expired' : 'open',
+      expiresAt: i.expiresAt,
+      questions: i.questions,
+    });
+  },
+);
+
+const interviewAnswers = z.object({
+  consent: yes.refine((v) => v, 'Agree to your answers being shared with the hiring team'),
+  answers: z.record(z.string().max(10), z.string().trim().max(10000)),
+});
+
+// POST /public/interviews/:token/submit { consent: true, answers: { q1: "...", ... } } -> { submitted: true }
+publicRecruitmentRouter.post(
+  '/interviews/:token/submit',
+  writes,
+  validate({ params: tokenParams, body: interviewAnswers }),
+  async (req, res) => {
+    const i = await candidateInterview(req.validated.params.token);
+    if (i.submittedAt) throw new AppError(409, 'ALREADY_SUBMITTED', 'You have already sent your answers');
+    if (i.expiresAt <= new Date()) throw new AppError(410, 'LINK_EXPIRED', 'This link has expired');
+    const missing = i.questions.filter((q) => !req.body.answers[q.id]?.trim()).map((q) => q.id);
+    if (missing.length)
+      throw new AppError(422, 'ANSWERS_MISSING', 'Answer every question', { questions: missing });
+    const answers = Object.fromEntries(i.questions.map((q) => [q.id, req.body.answers[q.id]]));
+    const done = await prisma.candidateInterview.updateMany({
+      where: { id: i.id, submittedAt: null },
+      data: { answers, consentAt: new Date(), submittedAt: new Date() },
+    });
+    if (!done.count) throw new AppError(409, 'ALREADY_SUBMITTED', 'You have already sent your answers');
+    await tellRecruiters(i.application.organisationId, i.application.vacancyId, {
+      kind: 'candidate_interview_completed',
+      title: `${i.application.fullName} answered the interview questions`,
+      link: `/recruitment/applications/${i.application.id}`,
+    });
+    res.json({ submitted: true });
+  },
+);
+
+// POST /public/cv-bank/withdraw { token } -> 204  (the "remove my details" link in CV bank emails)
+publicRecruitmentRouter.post(
+  '/cv-bank/withdraw',
+  writes,
+  validate({ body: z.object({ token: z.string().min(20).max(200) }) }),
+  async (req, res) => {
+    await cvBank.withdraw(req.body.token);
+    res.status(204).end();
+  },
+);

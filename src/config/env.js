@@ -15,6 +15,8 @@ const envSchema = z
     SMTP_URL: z.string().url().optional(),
     MAIL_FROM: z.string().default('BICMAS <no-reply@bicmasinstitute.com>'),
     INVITE_TTL_HOURS: z.coerce.number().int().positive().default(72),
+    // How long candidates who agree to be kept on file stay in the CV bank before automatic deletion.
+    CV_BANK_MONTHS: z.coerce.number().int().min(1).max(36).default(12),
     // AI service that generates role skills profiles. When unset, "Generate & Review" returns 503.
     AI_SERVICE_URL: z.string().url().optional(),
     // Path of its profile generation endpoint, appended to AI_SERVICE_URL.
@@ -33,6 +35,16 @@ const envSchema = z
       .transform((v) => v === 'true'),
     // Video minutes each person may start per calendar month (UTC).
     AVATAR_MONTHLY_MINUTES: z.coerce.number().int().min(0).default(120),
+    // Forgot-password links and sign-in codes.
+    RESET_TTL_MINUTES: z.coerce.number().int().positive().default(60),
+    MFA_CODE_TTL_MINUTES: z.coerce.number().int().positive().default(10),
+    // Microsoft (Entra ID) sign-in: one multi-tenant app registration for BICMAS.
+    MICROSOFT_CLIENT_ID: z.string().optional(),
+    MICROSOFT_CLIENT_SECRET: z.string().optional(),
+    // Where Microsoft sends the user back: a web app page that posts { code, state } to the API.
+    // Default: APP_URL + /auth/microsoft/callback
+    MICROSOFT_REDIRECT_URI: z.string().url().optional(),
+    MICROSOFT_LOGIN_URL: z.string().url().default('https://login.microsoftonline.com'),
   })
   .refine((e) => e.NODE_ENV !== 'production' || e.SMTP_URL, {
     path: ['SMTP_URL'],

@@ -1,0 +1,224 @@
+import { prisma } from '../../lib/prisma.js';
+import { AppError } from '../../utils/AppError.js';
+import { isUniqueViolation } from '../../utils/prismaErrors.js';
+import { skillKeyOf } from '../../lib/skillKey.js';
+import { frameworkOf, SKILL_CATEGORIES } from '../../lib/levels.js';
+
+// ---------------------------------------------------------------------------------------------
+// Skills library: /api/v1/skills
+// ---------------------------------------------------------------------------------------------
+
+export const nameKeyOf = (name) => String(name).trim().replace(/\s+/g, ' ').toLowerCase();
+
+const skillSelect = {
+  id: true,
+  name: true,
+  category: true,
+  description: true,
+  ref: true,
+  isActive: true,
+  createdAt: true,
+  updatedAt: true,
+};
+
+/** Adds the skillKey (the key capability records and profiles use) and how many profiles use it. */
+async function present(organisationId, skills) {
+  const profileSkills = await prisma.jobRoleSkill.findMany({
+    where: { jobRole: { organisationId, isActive: true } },
+    select: { name: true, skillRef: true, jobRoleId: true },
+  });
+  const roles = new Map();
+  for (const s of profileSkills) {
+    for (const key of new Set([skillKeyOf(s), skillKeyOf({ name: s.name })])) {
+      if (!roles.has(key)) roles.set(key, new Set());
+      roles.get(key).add(s.jobRoleId);
+    }
+  }
+  return skills.map((s) => {
+    const skillKey = skillKeyOf({ skillRef: s.ref, name: s.name });
+    const used = new Set([
+      ...(roles.get(skillKey) ?? []),
+      ...(roles.get(skillKeyOf({ name: s.name })) ?? []),
+    ]);
+    return { ...s, skillKey, jobRoleCount: used.size };
+  });
+}
+
+export async function listSkills(organisationId, { search, category, includeInactive }) {
+  const skills = await prisma.skill.findMany({
+    where: {
+      organisationId,
+      ...(!includeInactive && { isActive: true }),
+      ...(category && { category }),
+      ...(search && { name: { contains: search, mode: 'insensitive' } }),
+    },
+    select: skillSelect,
+    orderBy: { name: 'asc' },
+  });
+  return { skills: await present(organisationId, skills), categories: SKILL_CATEGORIES };
+}
+
+async function findSkill(organisationId, id) {
+  const skill = await prisma.skill.findFirst({ where: { id, organisationId }, select: skillSelect });
+  if (!skill) throw AppError.notFound('Skill not found');
+  return skill;
+}
+
+export async function getSkill(organisationId, id) {
+  return (await present(organisationId, [await findSkill(organisationId, id)]))[0];
+}
+
+const nameTaken = (name) =>
+  new AppError(409, 'SKILL_EXISTS', `The library already has a skill called "${name}"`);
+
+export async function createSkill(organisationId, data) {
+  try {
+    const skill = await prisma.skill.create({
+      data: { ...data, organisationId, nameKey: nameKeyOf(data.name) },
+      select: { id: true },
+    });
+    return getSkill(organisationId, skill.id);
+  } catch (err) {
+    if (isUniqueViolation(err)) throw nameTaken(data.name);
+    throw err;
+  }
+}
+
+export async function updateSkill(organisationId, id, data) {
+  await findSkill(organisationId, id);
+  try {
+    await prisma.skill.update({
+      where: { id },
+      data: { ...data, ...(data.name && { nameKey: nameKeyOf(data.name) }) },
+      select: { id: true },
+    });
+  } catch (err) {
+    if (isUniqueViolation(err)) throw nameTaken(data.name);
+    throw err;
+  }
+  return getSkill(organisationId, id);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Level framework: /api/v1/skills/framework
+// ---------------------------------------------------------------------------------------------
+
+export async function getFramework(organisationId) {
+  const org = await prisma.organisation.findUnique({
+    where: { id: organisationId },
+    select: { levelFramework: true },
+  });
+  return { levels: frameworkOf(org?.levelFramework) };
+}
+
+/** Saves names and descriptions for the levels given; the rest keep theirs. */
+export async function updateFramework(organisationId, { levels }) {
+  const org = await prisma.organisation.findUnique({
+    where: { id: organisationId },
+    select: { levelFramework: true },
+  });
+  const merged = new Map(
+    (Array.isArray(org?.levelFramework) ? org.levelFramework : []).map((l) => [l.level, l]),
+  );
+  for (const l of levels) merged.set(l.level, l);
+  await prisma.organisation.update({
+    where: { id: organisationId },
+    data: { levelFramework: [...merged.values()].sort((a, b) => a.level - b.level) },
+  });
+  return getFramework(organisationId);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Organisation settings: /api/v1/org/settings
+// ---------------------------------------------------------------------------------------------
+
+export const LOGO_TYPES = Object.freeze(['image/png', 'image/jpeg', 'image/svg+xml', 'image/webp']);
+
+const settingsSelect = {
+  name: true,
+  reference: true,
+  slug: true,
+  contactEmail: true,
+  logoMimeType: true,
+  primaryColour: true,
+  accentColour: true,
+  profileVerification: true,
+  skillAddition: true,
+  updatedAt: true,
+};
+
+/** Public (an <img> sends no token); v changes when the logo does, so browsers refetch. */
+export const logoUrlOf = (org) =>
+  org.logoMimeType && org.slug ? `/api/v1/tenants/${org.slug}/logo?v=${org.updatedAt.getTime()}` : null;
+
+function presentSettings(org) {
+  return {
+    legalName: org.name,
+    reference: org.reference,
+    slug: org.slug,
+    adminEmail: org.contactEmail,
+    logoUrl: logoUrlOf(org),
+    primaryColour: org.primaryColour,
+    accentColour: org.accentColour,
+    profileVerification: org.profileVerification,
+    skillAddition: org.skillAddition,
+  };
+}
+
+export async function getSettings(organisationId) {
+  const org = await prisma.organisation.findUnique({ where: { id: organisationId }, select: settingsSelect });
+  return presentSettings(org);
+}
+
+export async function updateSettings(organisationId, { legalName, adminEmail, ...rest }) {
+  const org = await prisma.organisation.update({
+    where: { id: organisationId },
+    data: {
+      ...rest,
+      ...(legalName !== undefined && { name: legalName }),
+      ...(adminEmail !== undefined && { contactEmail: adminEmail }),
+    },
+    select: settingsSelect,
+  });
+  return presentSettings(org);
+}
+
+export async function setLogo(organisationId, file) {
+  if (!file) throw AppError.badRequest('Attach the logo as "file"');
+  if (!LOGO_TYPES.includes(file.mimetype)) {
+    throw new AppError(415, 'UNSUPPORTED_FILE', 'Use a PNG, JPEG, SVG or WebP image');
+  }
+  const org = await prisma.organisation.update({
+    where: { id: organisationId },
+    data: { logo: file.buffer, logoMimeType: file.mimetype },
+    select: settingsSelect,
+  });
+  return presentSettings(org);
+}
+
+export async function removeLogo(organisationId) {
+  const org = await prisma.organisation.update({
+    where: { id: organisationId },
+    data: { logo: null, logoMimeType: null },
+    select: settingsSelect,
+  });
+  return presentSettings(org);
+}
+
+export async function getLogo(slug) {
+  const org = await prisma.organisation.findUnique({
+    where: { slug },
+    select: { logo: true, logoMimeType: true },
+  });
+  if (!org?.logo) throw AppError.notFound('No logo has been uploaded');
+  return { data: Buffer.from(org.logo), mimeType: org.logoMimeType };
+}
+
+/** The rules other modules check. */
+export async function rulesOf(organisationId) {
+  const org = await prisma.organisation.findUnique({
+    where: { id: organisationId },
+    select: { profileVerification: true, skillAddition: true },
+  });
+  return org ?? { profileVerification: 'approval_required', skillAddition: 'library_or_custom' };
+}

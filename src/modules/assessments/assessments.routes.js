@@ -105,7 +105,7 @@ const upload = multer({
           ),
         ),
 });
-function evidenceFiles(req, res, next) {
+export function evidenceFiles(req, res, next) {
   upload.array('files', 10)(req, res, (err) => {
     if (!err) return next();
     if (err.code === 'LIMIT_FILE_SIZE')

@@ -22,6 +22,7 @@ vi.mock('../src/lib/prisma.js', () => {
       assessmentItem: model(),
       assessmentEvent: model(),
       employeeCapability: { upsert: vi.fn() },
+      notification: model(),
       verification: model(),
       $transaction: vi.fn(),
       $executeRaw: vi.fn(),
@@ -304,6 +305,7 @@ describe('stage 2', () => {
     ]);
     prisma.$transaction.mockImplementation(async (fn) => fn(prisma));
     prisma.assessment.updateMany.mockResolvedValue({ count: 1 });
+    prisma.employee.findMany.mockResolvedValue([{ id: 'e1', userId: 'u1' }]);
     const res = await request(app).post(`/api/v1/assessment-cycles/${CYCLE}/release`).set(manager());
     expect(res.status).toBe(200);
     expect(res.body).toEqual({
@@ -316,6 +318,9 @@ describe('stage 2', () => {
     const upserts = prisma.employeeCapability.upsert.mock.calls.map((c) => c[0].update);
     expect(upserts[0]).toMatchObject({ verifiedLevel: 5, selfAssessedLevel: 4 });
     expect(upserts[1].verifiedLevel).toBeUndefined();
+    expect(prisma.notification.createMany.mock.calls[0][0].data).toEqual([
+      expect.objectContaining({ userId: 'u1', kind: 'results_released', link: '/assessments/a1' }),
+    ]);
   });
 
   it('keeps an extension between endsOn and verifyBy', async () => {

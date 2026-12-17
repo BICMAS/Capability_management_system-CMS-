@@ -8,6 +8,7 @@ import { logger } from './lib/logger.js';
 import { apiRouter } from './routes/index.js';
 import { aiRouter } from './modules/ai/ai.routes.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
+import { audit } from './middleware/audit.js';
 
 export function createApp() {
   const app = express();
@@ -37,6 +38,7 @@ export function createApp() {
   // so clients authenticate with an Authorization header instead.
   app.use(cors({ origin: '*' }));
   app.use(express.json({ limit: '1mb' }));
+  app.use(audit); // who changed what, and sign-in attempts (written after each response)
 
   app.use('/api/v1', apiRouter);
   app.use('/api/ai/v1', aiRouter); // read-only data for the AI service

@@ -1,4 +1,5 @@
 import { prisma } from '../../lib/prisma.js';
+import { notify } from '../../lib/notify.js';
 import { AppError } from '../../utils/AppError.js';
 import { isUniqueViolation } from '../../utils/prismaErrors.js';
 import { AGREED_PROFILE_STATUSES } from '../../lib/profileStatus.js';
@@ -294,6 +295,18 @@ export async function activateCycle(auth, id, input) {
     },
     { timeout: 120000 },
   );
+  const opened = await prisma.assessment.findMany({
+    where: { cycleId: id },
+    select: { id: true, employee: { select: { userId: true } } },
+  });
+  for (const a of opened) {
+    await notify(organisationId, [a.employee.userId], {
+      kind: 'assessment_opened',
+      title: `Your capability assessment is open: ${cycle.name}`,
+      body: `Complete your self-assessment by ${input.endsOn}.`,
+      link: `/assessments/${a.id}`,
+    });
+  }
   return { assessed: assessed.length, excluded };
 }
 
@@ -389,6 +402,18 @@ export async function releaseResults(auth, id) {
       await tx.assessmentEvent.create({
         data: { assessmentId: a.id, actorUserId: auth.userId, actorName: actor, action: 'Results released' },
       });
+    });
+  }
+  const people = await prisma.employee.findMany({
+    where: { id: { in: ready.map((a) => a.employeeId) } },
+    select: { id: true, userId: true },
+  });
+  const userOf = new Map(people.map((e) => [e.id, e.userId]));
+  for (const a of ready) {
+    await notify(auth.organisationId, [userOf.get(a.employeeId)], {
+      kind: 'results_released',
+      title: `Your assessment results are ready: ${cycle.name}`,
+      link: `/assessments/${a.id}`,
     });
   }
   return { released: ready.length, skipped };

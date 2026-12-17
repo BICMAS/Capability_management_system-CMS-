@@ -1,4 +1,5 @@
-import { LEVELS, SKILL_CATEGORIES } from '../../lib/levels.js';
+import { SKILL_CATEGORIES } from '../../lib/levels.js';
+import { getFramework } from '../settings/settings.service.js';
 import * as service from './profileReview.service.js';
 
 const org = (req) => req.auth.organisationId;
@@ -21,7 +22,7 @@ export async function approveSkills(req, res) {
 }
 
 export async function submit(req, res) {
-  const jobRole = await service.submitProfile(org(req), ids(req).id);
+  const jobRole = await service.submitProfile(org(req), ids(req).id, req.auth.userId);
   req.log.info({ jobRoleId: jobRole.id }, 'Skills profile submitted for review');
   res.json({ jobRole });
 }
@@ -40,6 +41,15 @@ export async function reopen(req, res) {
   res.json({ jobRole: await service.reopenProfile(org(req), ids(req).id) });
 }
 
-export function levels(_req, res) {
-  res.json({ levels: LEVELS, categories: SKILL_CATEGORIES });
+export async function levels(req, res) {
+  const { levels: list } = await getFramework(req.auth.organisationId);
+  res.json({ levels: list, categories: SKILL_CATEGORIES });
+}
+
+export async function versions(req, res) {
+  res.json(await service.listVersions(org(req), ids(req).id));
+}
+
+export async function restoreVersion(req, res) {
+  res.json({ jobRole: await service.restoreVersion(org(req), ids(req).id, ids(req).versionId) });
 }

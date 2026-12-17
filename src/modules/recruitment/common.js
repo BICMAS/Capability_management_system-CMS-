@@ -1,0 +1,85 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { Router } from 'express';
+import multer from 'multer';
+
+import { prisma } from '../../lib/prisma.js';
+import { sendMail } from '../../lib/mailer.js';
+import { simpleEmail } from '../../lib/emailTemplates.js';
+import { logger } from '../../lib/logger.js';
+import { authenticate, requireFeature } from '../../middleware/auth.js';
+import { AppError } from '../../utils/AppError.js';
+
+export const FEATURE = 'talent_assessment';
+
+/** An organisation router with the Talent Assessment feature. */
+export function recruitmentRouter() {
+  const r = Router();
+  r.use(authenticate, (req, _res, next) => next(req.auth.organisationId ? undefined : AppError.forbidden()));
+  r.use(requireFeature(FEATURE));
+  return r;
+}
+
+export const has = (auth, permission) => auth.permissions.includes(permission);
+
+export function need(auth, permission) {
+  if (!has(auth, permission)) throw AppError.forbidden();
+}
+
+export const newToken = () => {
+  const token = randomBytes(32).toString('base64url');
+  return { token, tokenHash: hashOf(token) };
+};
+export const hashOf = (token) => createHash('sha256').update(String(token)).digest('hex');
+
+export const day = (d) => (d ? d.toISOString().slice(0, 10) : null);
+export const today = () => new Date().toISOString().slice(0, 10);
+export const toDate = (s) => (s ? new Date(`${s}T00:00:00Z`) : s);
+
+export async function actorName(userId) {
+  const u = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { firstName: true, lastName: true },
+  });
+  return u ? `${u.firstName} ${u.lastName}`.trim() : 'Someone';
+}
+
+export const firstNameOf = (fullName) => String(fullName).trim().split(/\s+/)[0];
+
+/** Sends a candidate email in the background; failures are logged, never thrown. */
+export function emailCandidate(to, message, kind) {
+  sendMail({ to, ...simpleEmail(message) }).catch((err) =>
+    logger.error({ err, kind }, 'Failed to send candidate email'),
+  );
+}
+
+// CVs: PDF or Word, up to 5 MB.
+export const CV_TYPES = new Set([
+  'application/pdf',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+]);
+export const MAX_CV_BYTES = 5 * 1024 * 1024;
+
+export function cvUpload(req, res, next) {
+  multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: MAX_CV_BYTES, files: 1 },
+    fileFilter: (_req, file, cb) =>
+      CV_TYPES.has(file.mimetype)
+        ? cb(null, true)
+        : cb(new AppError(415, 'UNSUPPORTED_FILE', 'Upload your CV as a PDF or Word document')),
+  }).single('cv')(req, res, (err) => {
+    if (!err) return next();
+    if (err.code === 'LIMIT_FILE_SIZE')
+      return next(new AppError(413, 'FILE_TOO_LARGE', 'The CV must be 5 MB or smaller'));
+    if (err.code === 'LIMIT_UNEXPECTED_FILE')
+      return next(AppError.badRequest('Attach the CV in the "cv" field'));
+    return next(err instanceof multer.MulterError ? AppError.badRequest(err.message) : err);
+  });
+}
+
+/** Common status-change claim: moves a record from one of `from` to `to`, or 409. */
+export async function claim(model, id, from, data, message) {
+  const done = await prisma[model].updateMany({ where: { id, status: { in: from } }, data });
+  if (done.count === 0) throw new AppError(409, 'STATUS_CHANGED', message);
+}

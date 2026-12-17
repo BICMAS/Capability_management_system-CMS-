@@ -29,6 +29,8 @@ function paragraph(text) {
   return `<p style="margin:0 0 16px;font-size:15px;line-height:24px;color:${BRAND.text};">${escapeHtml(text)}</p>`;
 }
 
+const button_ = (label, href) => button(label, href);
+
 function button(label, href) {
   return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:8px 0 24px;">
   <tr><td style="border-radius:6px;background:${BRAND.primary};">
@@ -175,6 +177,68 @@ export function userInviteEmail({ firstName, organisationName, roleName, link, t
     footer: standardFooter(ttlHours),
   });
 
+  return { subject, text, html };
+}
+
+/** Sent from "Forgot password". Says nothing about the account beyond the name. */
+export function passwordResetEmail({ firstName, link, ttlMinutes }) {
+  const subject = `Reset your ${BRAND.name} password`;
+  const intro = 'Someone asked to reset the password for your account. If it was you, choose a new password.';
+  const expiry = `This link works once and expires in ${ttlMinutes} minutes. If you did not ask for this, you can ignore this email; your password stays the same.`;
+  const text = [`Hi ${firstName},`, '', intro, link, '', expiry].join('\n');
+  const html = layout({
+    preheader: 'Choose a new password.',
+    heading: 'Reset your password',
+    body: [
+      paragraph(`Hi ${firstName},`),
+      paragraph(intro),
+      button('Choose a new password', link),
+      linkFallback(link),
+    ].join('\n'),
+    footer: escapeHtml(expiry),
+  });
+  return { subject, text, html };
+}
+
+/** The sign-in code sent after the password when the organisation requires it. */
+export function signInCodeEmail({ firstName, code, ttlMinutes }) {
+  const subject = `${code} is your ${BRAND.name} sign-in code`;
+  const expiry = `The code expires in ${ttlMinutes} minutes. If you did not try to sign in, change your password.`;
+  const text = [`Hi ${firstName},`, '', `Your sign-in code is ${code}.`, '', expiry].join('\n');
+  const html = layout({
+    preheader: `Your sign-in code is ${code}.`,
+    heading: 'Your sign-in code',
+    body: [
+      paragraph(`Hi ${firstName},`),
+      paragraph('Enter this code to finish signing in:'),
+      `<p style="margin:0 0 24px;font-family:${FONT};font-size:32px;font-weight:700;letter-spacing:8px;color:${BRAND.text};">${escapeHtml(code)}</p>`,
+    ].join('\n'),
+    footer: escapeHtml(expiry),
+  });
+  return { subject, text, html };
+}
+
+/**
+ * A general message: a greeting, paragraphs, an optional button and a footer line.
+ * Used for candidate emails (application received, assessment and interview links, CV bank).
+ */
+export function simpleEmail({ subject, preheader, heading, firstName, paragraphs, button, footer }) {
+  const text = [
+    ...(firstName ? [`Hi ${firstName},`, ''] : []),
+    ...paragraphs,
+    ...(button ? ['', `${button.label}: ${button.link}`] : []),
+    ...(footer ? ['', footer] : []),
+  ].join('\n');
+  const html = layout({
+    preheader: preheader ?? paragraphs[0] ?? heading,
+    heading,
+    body: [
+      ...(firstName ? [paragraph(`Hi ${firstName},`)] : []),
+      ...paragraphs.map(paragraph),
+      ...(button ? [button_(button.label, button.link), linkFallback(button.link)] : []),
+    ].join('\n'),
+    footer: escapeHtml(footer ?? ''),
+  });
   return { subject, text, html };
 }
 

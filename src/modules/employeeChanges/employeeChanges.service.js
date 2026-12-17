@@ -1,4 +1,5 @@
 import { prisma } from '../../lib/prisma.js';
+import { notify } from '../../lib/notify.js';
 import { AppError } from '../../utils/AppError.js';
 import * as employees from '../employees/employees.service.js';
 
@@ -240,6 +241,11 @@ export async function approveChange(auth, id) {
     data: { result },
     select: changeSelect,
   });
+  await notify(organisationId, [change.submittedById], {
+    kind: 'change_approved',
+    title: 'Your employee change was approved',
+    link: `/employee-changes/${id}`,
+  });
   return present(updated, auth);
 }
 
@@ -251,6 +257,12 @@ export async function rejectChange(auth, id, note) {
     data: { status: 'REJECTED', decidedById: auth.userId, decidedAt: new Date(), decisionNote: note },
   });
   if (done.count === 0) throw new AppError(409, 'CHANGE_DECIDED', 'This change has already been decided');
+  await notify(auth.organisationId, [change.submittedById], {
+    kind: 'change_rejected',
+    title: 'Your employee change was rejected',
+    body: note ?? null,
+    link: `/employee-changes/${id}`,
+  });
   return present(await findChange(auth.organisationId, id), auth);
 }
 
