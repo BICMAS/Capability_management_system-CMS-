@@ -117,7 +117,7 @@ Guard rails:
 - An organisation always keeps at least one active Organisation Admin (`409 LAST_ADMIN`).
 - A role still assigned to users cannot be deleted (`409 ROLE_IN_USE`).
 
-Invited users get an email with a single-use set-password link. Without `SMTP_URL` (local dev) the email, including the link, is written to the server log instead. If an email fails to send, the response has `"inviteSent": false` and the invite can be resent.
+Organisation users are not emailed: `POST /users` and `POST /users/:id/resend-invite` return the single-use set-password link as `inviteUrl`, and whoever invited them copies it and sends it themselves. Resending issues a new link and the earlier one stops working. Organisation admins (provisioned by a super admin) still get an email with their link. Without `SMTP_URL` (local dev) that email, including the link, is written to the server log instead. If it fails to send, the response has `"inviteSent": false` and the invite can be resent.
 
 #### Emails
 
@@ -259,9 +259,9 @@ curl -s "$API/platform/overview?months=5&limit=5" -H "Authorization: Bearer $TOK
 | `PATCH /roles/:id`              | `roles.manage` | `{ name?, description?, permissions? }`         | `{ role }`                                                    |
 | `DELETE /roles/:id`             | `roles.manage` |                                                 | `204`                                                         |
 | `GET /users`, `GET /users/:id`  | `users.view`   |                                                 | `{ users }` / `{ user }`, with `status` `invited` or `active` |
-| `POST /users`                   | `users.manage` | `{ email, firstName, lastName, roleId }`        | `201 { user, inviteSent }`                                    |
+| `POST /users`                   | `users.manage` | `{ email, firstName, lastName, roleId }`        | `201 { user, inviteSent: false, inviteUrl }`                  |
 | `PATCH /users/:id`              | `users.manage` | `{ firstName?, lastName?, roleId?, isActive? }` | `{ user }`                                                    |
-| `POST /users/:id/resend-invite` | `users.manage` |                                                 | `{ inviteSent }`                                              |
+| `POST /users/:id/resend-invite` | `users.manage` |                                                 | `{ inviteSent: false, inviteUrl }`                            |
 
 ### Organisation structure: `/api/v1/org`
 

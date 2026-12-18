@@ -12,7 +12,7 @@ export async function get(req, res) {
 
 export async function invite(req, res) {
   const result = await usersService.inviteUser(req.auth, req.body);
-  req.log.info({ userId: result.user.id, inviteSent: result.inviteSent }, 'User invited');
+  req.log.info({ userId: result.user.id }, 'User invited');
   res.status(201).json(result);
 }
 
