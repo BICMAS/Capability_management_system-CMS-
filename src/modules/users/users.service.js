@@ -1,6 +1,6 @@
 import { prisma } from '../../lib/prisma.js';
 import { canGrant } from '../../lib/permissions.js';
-import { issuePasswordSetupToken, sendInviteEmail } from '../../lib/invites.js';
+import { inviteLink, issuePasswordSetupToken } from '../../lib/invites.js';
 import { AppError } from '../../utils/AppError.js';
 import { isUniqueViolation } from '../../utils/prismaErrors.js';
 
@@ -68,7 +68,7 @@ export async function getUser(organisationId, id) {
   return toPublicUser(await findOrgUser(organisationId, id));
 }
 
-/** Creates a user with no password and emails them a link to set one. */
+/** Creates a user with no password and returns the link that lets them set one (it is not emailed). */
 export async function inviteUser(auth, { roleId, ...data }) {
   await findAssignableRole(auth, roleId);
 
@@ -90,16 +90,8 @@ export async function inviteUser(auth, { roleId, ...data }) {
     throw err;
   }
 
-  const inviteSent = await sendInviteEmail(
-    {
-      email: created.user.email,
-      firstName: created.user.firstName,
-      organisationName: created.user.organisation.name,
-      roleName: created.user.role?.name,
-    },
-    created.token,
-  );
-  return { user: toPublicUser(created.user), inviteSent };
+  // No email: whoever invited them copies this link and sends it themselves.
+  return { user: toPublicUser(created.user), inviteSent: false, inviteUrl: inviteLink(created.token) };
 }
 
 export async function updateUser(auth, id, data) {
@@ -136,14 +128,6 @@ export async function resendInvite(auth, id) {
   if (!user.isActive) throw AppError.badRequest('Reactivate this user before resending their invite');
 
   const token = await prisma.$transaction((tx) => issuePasswordSetupToken(user.id, tx));
-  const inviteSent = await sendInviteEmail(
-    {
-      email: user.email,
-      firstName: user.firstName,
-      organisationName: user.organisation.name,
-      roleName: user.role?.name,
-    },
-    token,
-  );
-  return { inviteSent };
+  // A new link to copy and send; earlier links stop working.
+  return { inviteSent: false, inviteUrl: inviteLink(token) };
 }

@@ -862,7 +862,7 @@ describe('roles', () => {
 });
 
 describe('users', () => {
-  it('invites a user with a role and emails them', async () => {
+  it('invites a user with a role and returns their link instead of emailing it', async () => {
     const headers = as('orgAdmin');
     prisma.role.findFirst.mockResolvedValue(VIEWER_ROLE);
     prisma.user.create.mockResolvedValue(userRow());
@@ -875,13 +875,16 @@ describe('users', () => {
       .send({ email: 'new@acme.com', firstName: 'New', lastName: 'Person', roleId: VIEWER_ROLE.id });
 
     expect(res.status).toBe(201);
-    expect(res.body).toMatchObject({ user: { status: 'invited' }, inviteSent: true });
+    expect(res.body).toMatchObject({ user: { status: 'invited' }, inviteSent: false });
+    expect(res.body.inviteUrl).toMatch(/\/set-password\?token=/);
+    // The link is the one just issued: its hash is what was stored.
+    const token = new URL(res.body.inviteUrl).searchParams.get('token');
+    expect(prisma.passwordSetupToken.create.mock.calls[0][0].data.tokenHash).toBe(hashToken(token));
     expect(prisma.user.create.mock.calls[0][0].data).toMatchObject({
       organisationId: ORG_ID,
       roleId: VIEWER_ROLE.id,
     });
-    expect(sendMail).toHaveBeenCalledWith(expect.objectContaining({ to: 'new@acme.com' }));
-    expect(sendMail.mock.calls[0][0].html).toContain('set-password?token=');
+    expect(sendMail).not.toHaveBeenCalled();
   });
 
   it('only lets org admins hand out the admin role', async () => {
@@ -933,6 +936,19 @@ describe('users', () => {
       .set(headers)
       .send({ roleId: VIEWER_ROLE.id });
     expect(res.status).toBe(403);
+  });
+
+  it('resends an invite as a new link to copy, without emailing it', async () => {
+    const headers = as('orgAdmin');
+    prisma.user.findFirst.mockResolvedValue(userRow());
+    prisma.passwordSetupToken.updateMany.mockResolvedValue({ count: 1 });
+    prisma.passwordSetupToken.create.mockResolvedValue({});
+    const res = await request(app).post(`/api/v1/users/${userRow().id}/resend-invite`).set(headers);
+    expect(res.status).toBe(200);
+    expect(res.body.inviteSent).toBe(false);
+    const token = new URL(res.body.inviteUrl).searchParams.get('token');
+    expect(prisma.passwordSetupToken.create.mock.calls[0][0].data.tokenHash).toBe(hashToken(token));
+    expect(sendMail).not.toHaveBeenCalled();
   });
 
   it('will not resend an invite to someone who already set a password', async () => {
