@@ -28,7 +28,33 @@ export async function usage(auth) {
   };
 }
 
-async function requestToken(minutes) {
+/** A Simli session closes after this long without audio. */
+const SIMLI_IDLE_SECONDS = 120;
+
+/** The Simli face for this session: the chosen coach's when both coaches have one, else the shared one. */
+function simliFace(coach) {
+  const own = { female: env.SIMLI_FACE_ID_FEMALE, male: env.SIMLI_FACE_ID_MALE };
+  if (coach && own.female && own.male) return own[coach];
+  return env.SIMLI_FACE_ID ?? null;
+}
+
+/** How each provider is set up and asked for a token. Only the provider in AVATAR_PROVIDER is used. */
+const PROVIDERS = {
+  heygen: {
+    name: 'LiveAvatar',
+    ready: () => Boolean(env.LIVEAVATAR_API_KEY && env.LIVEAVATAR_AVATAR_ID),
+    sandbox: () => env.LIVEAVATAR_SANDBOX,
+    requestToken: (minutes) => requestHeygenToken(minutes),
+  },
+  simli: {
+    name: 'Simli',
+    ready: (coach) => Boolean(env.SIMLI_API_KEY && simliFace(coach)),
+    sandbox: () => false,
+    requestToken: (minutes, coach) => requestSimliToken(minutes, simliFace(coach)),
+  },
+};
+
+async function requestHeygenToken(minutes) {
   let response;
   try {
     response = await fetch(`${env.LIVEAVATAR_URL.replace(/\/+$/, '')}/v1/sessions/token`, {
@@ -61,11 +87,44 @@ async function requestToken(minutes) {
   return { ok: true, token, sessionId: data.session_id ?? null };
 }
 
+async function requestSimliToken(minutes, faceId) {
+  let response;
+  try {
+    response = await fetch(`${env.SIMLI_URL.replace(/\/+$/, '')}/compose/token`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'x-simli-api-key': env.SIMLI_API_KEY,
+      },
+      body: JSON.stringify({
+        faceId,
+        handleSilence: true,
+        maxSessionLength: minutes * 60,
+        maxIdleTime: SIMLI_IDLE_SECONDS,
+      }),
+      signal: AbortSignal.timeout(20000),
+    });
+  } catch (err) {
+    logger.error({ err }, 'Simli request failed');
+    throw new AppError(502, 'AVATAR_PROVIDER_FAILED', 'Could not reach the video avatar service');
+  }
+  const body = await response.json().catch(() => null);
+  if (!response.ok) return { ok: false, status: response.status, body };
+  const token = body?.session_token;
+  if (typeof token !== 'string' || !token) {
+    logger.error({ keys: Object.keys(body ?? {}) }, 'Simli response had no token');
+    throw new AppError(502, 'AVATAR_PROVIDER_FAILED', 'The video avatar service returned no session');
+  }
+  return { ok: true, token, sessionId: body.session_id ?? null };
+}
+
 /**
- * Issues a LiveAvatar session token for the signed-in user, after checking their plan and their
- * monthly allowance. The API key never leaves the server.
+ * Issues a video avatar session token (HeyGen LiveAvatar or Simli, as AVATAR_PROVIDER says) for the
+ * signed-in user, after checking their plan and their monthly allowance. The API key never leaves
+ * the server.
  */
-export async function createSession(auth, { purpose, assessmentId }) {
+export async function createSession(auth, { purpose, assessmentId, coach }) {
   if (!auth.features.includes(FEATURE_FOR[purpose])) {
     throw new AppError(403, 'FEATURE_NOT_ENABLED', "This feature is not part of your organisation's plan");
   }
@@ -75,7 +134,8 @@ export async function createSession(auth, { purpose, assessmentId }) {
     void assessmentId;
     throw new AppError(422, 'INTERVIEW_NOT_OPEN', 'There is no open AI interview for this assessment');
   }
-  if (!env.LIVEAVATAR_API_KEY || !env.LIVEAVATAR_AVATAR_ID) {
+  const provider = PROVIDERS[env.AVATAR_PROVIDER];
+  if (!provider.ready(coach)) {
     throw new AppError(503, 'AVATAR_UNAVAILABLE', 'The video avatar is not set up');
   }
 
@@ -86,13 +146,13 @@ export async function createSession(auth, { purpose, assessmentId }) {
   }
   minutes = Math.min(minutes, remainingMinutes);
 
-  let result = await requestToken(minutes);
+  let result = await provider.requestToken(minutes, coach);
   if (!result.ok && minutes > FALLBACK_MINUTES) {
     minutes = FALLBACK_MINUTES;
-    result = await requestToken(minutes);
+    result = await provider.requestToken(minutes, coach);
   }
   if (!result.ok) {
-    logger.error({ status: result.status, body: result.body }, 'LiveAvatar refused the session');
+    logger.error({ status: result.status, body: result.body }, `${provider.name} refused the session`);
     throw new AppError(
       502,
       'AVATAR_PROVIDER_FAILED',
@@ -106,11 +166,18 @@ export async function createSession(auth, { purpose, assessmentId }) {
       userId: auth.userId,
       purpose,
       assessmentId: assessmentId ?? null,
+      provider: env.AVATAR_PROVIDER,
       providerSessionId: result.sessionId,
       maxMinutes: minutes,
-      sandbox: env.LIVEAVATAR_SANDBOX,
+      sandbox: provider.sandbox(),
     },
     select: { id: true },
   });
-  return { token: result.token, sessionId: session.id, maxMinutes: minutes, sandbox: env.LIVEAVATAR_SANDBOX };
+  return {
+    token: result.token,
+    sessionId: session.id,
+    maxMinutes: minutes,
+    sandbox: provider.sandbox(),
+    provider: env.AVATAR_PROVIDER,
+  };
 }

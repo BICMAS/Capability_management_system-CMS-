@@ -11,9 +11,11 @@ const sessionSchema = z.object({
     error: 'purpose must be coach or assessment_interview',
   }),
   assessmentId: z.uuid().optional(),
+  // The female or male coach the person chose; used when the provider has a face for each.
+  coach: z.enum(['female', 'male']).optional(),
 });
 
-// Video avatar sessions (HeyGen LiveAvatar). Organisation users only.
+// Video avatar sessions (HeyGen LiveAvatar or Simli). Organisation users only.
 export const avatarRouter = Router();
 avatarRouter.use(authenticate, (req, _res, next) =>
   next(req.auth.organisationId ? undefined : AppError.forbidden()),
@@ -24,9 +26,13 @@ avatarRouter.get('/usage', async (req, res) => {
   res.json(await service.usage(req.auth));
 });
 
-// POST /api/v1/avatar/sessions  { purpose, assessmentId? } -> 201 { token, sessionId, maxMinutes, sandbox }
+// POST /api/v1/avatar/sessions  { purpose, assessmentId?, coach? }
+//   -> 201 { token, sessionId, maxMinutes, sandbox, provider }
 avatarRouter.post('/sessions', validate({ body: sessionSchema }), async (req, res) => {
   const session = await service.createSession(req.auth, req.body);
-  req.log.info({ sessionId: session.sessionId, purpose: req.body.purpose }, 'Avatar session issued');
+  req.log.info(
+    { sessionId: session.sessionId, purpose: req.body.purpose, provider: session.provider },
+    'Avatar session issued',
+  );
   res.status(201).json(session);
 });
