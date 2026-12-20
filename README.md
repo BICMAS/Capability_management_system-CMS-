@@ -462,7 +462,12 @@ Permissions: `recruitment.view` (see everything), `recruitment.manage` (create a
 
 ### Video avatar: `/api/v1/avatar`
 
-`POST /avatar/sessions { purpose: "coach" }` checks the `ai_coaching` feature and the person's monthly minutes (`AVATAR_MONTHLY_MINUTES`), then returns a short-lived LiveAvatar token. `503` until `LIVEAVATAR_API_KEY` and `LIVEAVATAR_AVATAR_ID` are set. Interview sessions wait for capability assessments.
+`POST /avatar/sessions { purpose: "coach", coach?: "female" | "male" }` checks the `ai_coaching` feature and the person's monthly minutes (`AVATAR_MONTHLY_MINUTES`), then returns a short-lived token from the provider in `AVATAR_PROVIDER`, with `provider` saying which one:
+
+- `heygen` (default): HeyGen LiveAvatar. `503` until `LIVEAVATAR_API_KEY` and `LIVEAVATAR_AVATAR_ID` are set.
+- `simli`: Simli. `503` until `SIMLI_API_KEY` and a face are set. With both `SIMLI_FACE_ID_FEMALE` and `SIMLI_FACE_ID_MALE`, the face follows `coach`; otherwise `SIMLI_FACE_ID` is used.
+
+Every session is recorded in `avatar_sessions` with its provider, and its full length counts against the month. Interview sessions wait for capability assessments.
 
 A Postman collection for these is in `docs/postman/`.
 

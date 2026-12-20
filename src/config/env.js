@@ -24,6 +24,15 @@ const envSchema = z
     // Only used when a call has no user token; the AI service expects the signed-in user's token.
     AI_SERVICE_KEY: z.string().optional(),
     AI_TIMEOUT_MS: z.coerce.number().int().positive().default(120000),
+    // Who makes the video avatar: heygen (HeyGen LiveAvatar) or simli. Unset = heygen.
+    AVATAR_PROVIDER: z.enum(['heygen', 'simli']).default('heygen'),
+    // Simli. Without the key and a face, POST /avatar/sessions returns 503. With both _FEMALE and
+    // _MALE set, a coach session uses the face of the coach the person chose; otherwise SIMLI_FACE_ID.
+    SIMLI_API_KEY: z.string().optional(),
+    SIMLI_FACE_ID: z.string().optional(),
+    SIMLI_FACE_ID_FEMALE: z.string().optional(),
+    SIMLI_FACE_ID_MALE: z.string().optional(),
+    SIMLI_URL: z.string().url().default('https://api.simli.ai'),
     // HeyGen LiveAvatar video avatar. When the key is unset, POST /avatar/sessions returns 503.
     LIVEAVATAR_API_KEY: z.string().optional(),
     LIVEAVATAR_AVATAR_ID: z.string().optional(),

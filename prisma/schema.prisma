@@ -543,7 +543,7 @@ model WorkforceChange {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Video avatar sessions (HeyGen LiveAvatar). One row per session token issued, for usage limits.
+// Video avatar sessions (HeyGen LiveAvatar or Simli). One row per session token issued, for usage limits.
 // ---------------------------------------------------------------------------------------------
 
 model AvatarSession {
