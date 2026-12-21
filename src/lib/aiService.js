@@ -9,7 +9,8 @@
  *   }
  *
  * Response we accept: { skills: [...] } or { requirements: [...] }, each item
- *   { skill_id?, name | skill_name, category?, description?, required_level?, weight?, source? }
+ *   { skill_id?, name | skill_name, category?, description?, required_level?, weight?, source? },
+ * and optionally a suggested `objective` and `job_description` for a role that has none yet.
  *
  * It is called with the signed-in user's own token: the AI service checks it against our
  * GET /api/v1/auth/me, so it knows who is asking and for which organisation.
@@ -41,6 +42,8 @@ const responseSchema = z
   .object({
     skills: z.array(skillSchema).optional(),
     requirements: z.array(skillSchema).optional(),
+    objective: z.string().trim().nullish(),
+    job_description: z.string().trim().nullish(),
   })
   .refine((r) => r.skills || r.requirements, 'Response has no skills');
 
@@ -57,7 +60,8 @@ export const aiProfileGenerationEnabled = Boolean(env.AI_SERVICE_URL);
 
 /**
  * Asks the AI service for a skills profile. Returns
- * [{ skillRef, name, category, description, requiredLevel, weight, source }].
+ * { skills: [{ skillRef, name, category, description, requiredLevel, weight, source }],
+ *   objective, jobDescription }, the last two null when the AI service suggests none.
  */
 export async function generateRoleProfile({
   organisationId,
@@ -115,13 +119,17 @@ export async function generateRoleProfile({
   }
 
   const skills = parsed.data.skills ?? parsed.data.requirements;
-  return skills.map((s) => ({
-    skillRef: typeof s.skill_id === 'number' || s.skill_id ? String(s.skill_id) : null,
-    name: s.name ?? s.skill_name,
-    category: s.category || null,
-    description: s.description || null,
-    requiredLevel: typeof s.required_level === 'number' ? Math.round(s.required_level) : null,
-    weight: s.weight ?? null,
-    source: s.source || null,
-  }));
+  return {
+    objective: parsed.data.objective || null,
+    jobDescription: parsed.data.job_description || null,
+    skills: skills.map((s) => ({
+      skillRef: typeof s.skill_id === 'number' || s.skill_id ? String(s.skill_id) : null,
+      name: s.name ?? s.skill_name,
+      category: s.category || null,
+      description: s.description || null,
+      requiredLevel: typeof s.required_level === 'number' ? Math.round(s.required_level) : null,
+      weight: s.weight ?? null,
+      source: s.source || null,
+    })),
+  };
 }

@@ -357,7 +357,7 @@ Positions in departments, each with a skills profile: the "Create New Role" form
 - `summary` holds the Roles Directory cards for all active roles, whatever the filters: `totalRoles`, `approvedProfiles` (approved + published), `awaitingReview`, `notProfiled`, plus `draft` and `changesRequested`.
 - `sort` is `title` (default), `department`, `employeeCount` or `updatedAt` ("Last updated"); `order` is `asc` (default) or `desc`. Lists hide deactivated roles unless `includeInactive=true`.
 - Upload JD: `extract-text` returns the file's text for the paste box. The file is not stored. Scanned PDFs have no text layer and return `422 NO_TEXT_FOUND`.
-- Generate & Review: saves the fields sent, then calls the AI service. It needs a job description or an objective (`422 PROFILE_INPUT_REQUIRED`) and at least one knowledge source (`422 KNOWLEDGE_SOURCE_REQUIRED`). On success the role's skills are replaced, the role becomes `draft` and `profileGeneratedAt` is set. If the AI service fails, the fields stay saved and the old skills are kept. Without `AI_SERVICE_URL` it returns `503 AI_UNAVAILABLE`.
+- Generate & Review: saves the fields sent, then calls the AI service. The title and department are enough to generate from; it needs at least one knowledge source (`422 KNOWLEDGE_SOURCE_REQUIRED`). On success the role's skills are replaced, the role becomes `draft` and `profileGeneratedAt` is set. If the role has no objective or job description, the one the AI service suggests is saved in its place; what someone wrote is never replaced. If the AI service fails, the fields stay saved and the old skills are kept. Without `AI_SERVICE_URL` it returns `503 AI_UNAVAILABLE`.
 
 The AI service is called at `POST {AI_SERVICE_URL}{AI_PROFILE_GENERATE_PATH}` (default path `/v1/role-profiles/generate`), with the signed-in user's own token (`Authorization: Bearer <token>`), which the AI service checks against `GET /auth/me`:
 
@@ -375,7 +375,7 @@ The AI service is called at `POST {AI_SERVICE_URL}{AI_PROFILE_GENERATE_PATH}` (d
 }
 ```
 
-It should answer `{ "skills": [{ "skill_id", "name", "category", "description", "required_level", "weight", "source" }] }` (`requirements` instead of `skills`, and `skill_name` instead of `name`, are accepted; only the name is required). The mapping is in `src/lib/aiService.js`, so a different contract from the AI developer only changes that file.
+It should answer `{ "skills": [{ "skill_id", "name", "category", "description", "required_level", "weight", "source" }], "objective", "job_description" }` (`requirements` instead of `skills`, and `skill_name` instead of `name`, are accepted; only the name is required). `objective` and `job_description` are optional: when the request's `role.objective` or `job_description` is empty, the AI service may write one, and BCMS saves it (up to 4,000 and 50,000 characters). The mapping is in `src/lib/aiService.js`, so a different contract from the AI developer only changes that file.
 
 The AI service reads data back from `/api/ai/v1` (`src/modules/ai`), also with the user's token: `/me`, `/employees/:id`, `/employees/:id/capabilities`, `/managers/:id/direct-reports`, `/org/units`, `/roles/:id` and `/roles/:id/profile`, where "role" means job role. Records the user may not see answer `404`. Skill ids there are the same `skillKey` used by the Manager Hub, so they stay the same when a profile is regenerated. `/employees/:id/capabilities` also needs the `assessments` feature.
 
