@@ -399,7 +399,7 @@ describe('POST /api/v1/job-roles/:id/profile/generate', () => {
         dbDetail({ status: 'DRAFT', skills: [skill('Information security'), skill('Incident response')] }),
       );
     prisma.jobRole.update.mockResolvedValue({ id: ROLE });
-    generateRoleProfile.mockResolvedValue(generated);
+    generateRoleProfile.mockResolvedValue({ skills: generated, objective: null, jobDescription: null });
 
     const res = await request(app)
       .post(`/api/v1/job-roles/${ROLE}/profile/generate`)
@@ -443,18 +443,50 @@ describe('POST /api/v1/job-roles/:id/profile/generate', () => {
     prisma.jobRole.findFirst
       .mockResolvedValueOnce(inputs)
       .mockResolvedValueOnce(dbDetail({ status: 'DRAFT' }));
-    generateRoleProfile.mockResolvedValue(generated);
+    generateRoleProfile.mockResolvedValue({ skills: generated, objective: null, jobDescription: null });
     const res = await request(app).post(`/api/v1/job-roles/${ROLE}/profile/generate`).set(admin());
     expect(res.status).toBe(200);
     expect(prisma.jobRole.update).toHaveBeenCalledTimes(1); // only the status change
   });
 
-  it('needs a job description or objective', async () => {
-    prisma.jobRole.findFirst.mockResolvedValueOnce({ ...inputs, jobDescription: '', overview: '' });
+  it('generates from the title alone, keeping the suggested objective and job description', async () => {
+    prisma.jobRole.findFirst
+      .mockResolvedValueOnce({ ...inputs, jobDescription: '', overview: '' })
+      .mockResolvedValueOnce(dbDetail({ status: 'DRAFT' }));
+    generateRoleProfile.mockResolvedValue({
+      skills: generated,
+      objective: 'Keeps the organisation safe from cyber threats.',
+      jobDescription: 'Monitors alerts and leads incident response.',
+    });
     const res = await request(app).post(`/api/v1/job-roles/${ROLE}/profile/generate`).set(admin());
-    expect(res.status).toBe(422);
-    expect(res.body.error.code).toBe('PROFILE_INPUT_REQUIRED');
-    expect(generateRoleProfile).not.toHaveBeenCalled();
+    expect(res.status).toBe(200);
+    expect(generateRoleProfile.mock.calls[0][0]).toMatchObject({
+      role: { objective: '' },
+      jobDescription: '',
+    });
+    expect(prisma.jobRole.update.mock.calls[0][0].data).toEqual({
+      status: 'DRAFT',
+      profileGeneratedAt: expect.any(Date),
+      overview: 'Keeps the organisation safe from cyber threats.',
+      jobDescription: 'Monitors alerts and leads incident response.',
+    });
+  });
+
+  it('never replaces an objective or job description someone wrote', async () => {
+    prisma.jobRole.findFirst
+      .mockResolvedValueOnce(inputs)
+      .mockResolvedValueOnce(dbDetail({ status: 'DRAFT' }));
+    generateRoleProfile.mockResolvedValue({
+      skills: generated,
+      objective: 'Other objective',
+      jobDescription: 'Other text',
+    });
+    const res = await request(app).post(`/api/v1/job-roles/${ROLE}/profile/generate`).set(admin());
+    expect(res.status).toBe(200);
+    expect(prisma.jobRole.update.mock.calls[0][0].data).toEqual({
+      status: 'DRAFT',
+      profileGeneratedAt: expect.any(Date),
+    });
   });
 
   it('needs a knowledge source', async () => {
@@ -480,7 +512,7 @@ describe('POST /api/v1/job-roles/:id/profile/generate', () => {
 
   it('treats an empty suggestion as a failure', async () => {
     prisma.jobRole.findFirst.mockResolvedValueOnce(inputs);
-    generateRoleProfile.mockResolvedValue([]);
+    generateRoleProfile.mockResolvedValue({ skills: [], objective: null, jobDescription: null });
     const res = await request(app).post(`/api/v1/job-roles/${ROLE}/profile/generate`).set(admin());
     expect(res.status).toBe(502);
     expect(prisma.$transaction).not.toHaveBeenCalled();

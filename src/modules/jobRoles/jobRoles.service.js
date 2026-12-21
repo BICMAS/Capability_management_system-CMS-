@@ -213,6 +213,9 @@ export async function updateJobRole(organisationId, id, data) {
  * "Generate & Review": saves the screen's inputs, asks the AI service for a skills profile and
  * replaces the role's skills with it. The role becomes a draft for review. If generation fails,
  * the inputs stay saved.
+ *
+ * The title and department are enough to generate from. When the role has no objective or job
+ * description, the AI service's suggestion fills it; what someone wrote is never replaced.
  */
 export async function generateProfile(organisationId, id, inputs, { requestId, accessToken } = {}) {
   if (Object.keys(inputs).length > 0) await updateJobRole(organisationId, id, inputs);
@@ -226,18 +229,11 @@ export async function generateProfile(organisationId, id, inputs, { requestId, a
     useIndustryStandards: true,
     department: { select: { name: true } },
   });
-  if (!role.jobDescription && !role.overview) {
-    throw new AppError(
-      422,
-      'PROFILE_INPUT_REQUIRED',
-      'Add a job description or a role objective to generate a skills profile from',
-    );
-  }
   if (!role.useInternalFramework && !role.useIndustryStandards) {
     throw new AppError(422, 'KNOWLEDGE_SOURCE_REQUIRED', 'Select at least one knowledge source');
   }
 
-  const skills = await generateRoleProfile({
+  const { skills, objective, jobDescription } = await generateRoleProfile({
     organisationId,
     role: { id: role.id, title: role.title, department: role.department.name, objective: role.overview },
     jobDescription: role.jobDescription,
@@ -256,7 +252,13 @@ export async function generateProfile(organisationId, id, inputs, { requestId, a
     }),
     prisma.jobRole.update({
       where: { id },
-      data: { status: 'DRAFT', profileGeneratedAt: new Date() },
+      data: {
+        status: 'DRAFT',
+        profileGeneratedAt: new Date(),
+        ...(!role.overview?.trim() && objective && { overview: objective.slice(0, 4000) }),
+        ...(!role.jobDescription?.trim() &&
+          jobDescription && { jobDescription: jobDescription.slice(0, 50000) }),
+      },
       select: { id: true },
     }),
   ]);

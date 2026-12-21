@@ -43,7 +43,9 @@ describe('generateRoleProfile', () => {
         ],
       }),
     );
-    const skills = await generateRoleProfile(call);
+    const { skills, objective, jobDescription } = await generateRoleProfile(call);
+    expect(objective).toBeNull();
+    expect(jobDescription).toBeNull();
 
     const [url, init] = fetchMock.mock.calls[0];
     expect(String(url)).toBe('https://ai.example.test/v1/role-profiles/generate');
@@ -87,8 +89,23 @@ describe('generateRoleProfile', () => {
 
   it('accepts "requirements" instead of "skills"', async () => {
     stubFetch(json({ requirements: [{ skill_id: 7, name: 'Risk management' }] }));
-    const [skill] = await generateRoleProfile(call);
+    const {
+      skills: [skill],
+    } = await generateRoleProfile(call);
     expect(skill).toMatchObject({ skillRef: '7', name: 'Risk management' });
+  });
+
+  it('passes on a suggested objective and job description', async () => {
+    stubFetch(
+      json({
+        skills: [{ name: 'Risk management' }],
+        objective: '  Keeps the organisation safe from cyber threats. ',
+        job_description: 'Monitors alerts and leads incident response.',
+      }),
+    );
+    const result = await generateRoleProfile(call);
+    expect(result.objective).toBe('Keeps the organisation safe from cyber threats.');
+    expect(result.jobDescription).toBe('Monitors alerts and leads incident response.');
   });
 
   it('reports an error status as 502', async () => {
