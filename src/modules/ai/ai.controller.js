@@ -32,3 +32,11 @@ export async function roleProfile(req, res) {
 export async function skill(req, res) {
   res.json(await aiService.getSkill(req.auth, req.validated.params.skillId));
 }
+
+export async function developmentPlans(req, res) {
+  res.json(await aiService.getDevelopmentPlans(req.auth, req.validated.query));
+}
+
+export async function developmentPlan(req, res) {
+  res.json(await aiService.getDevelopmentPlan(req.auth, req.validated.params.id));
+}

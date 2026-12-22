@@ -14,6 +14,8 @@ import {
   listPlansQuery,
 } from './learning.schemas.js';
 import * as service from './learning.service.js';
+import { adjustPlanSchema, createPlanSchema } from '../developmentPlans/developmentPlans.schemas.js';
+import * as plans from '../developmentPlans/developmentPlans.service.js';
 
 /** Everything here needs the L&D Library feature. */
 const base = () => {
@@ -74,3 +76,16 @@ developmentPlanRouter.get('/', validate({ query: listPlansQuery }), async (req, 
 developmentPlanRouter.get('/:id', validate({ params: idParams }), async (req, res) => {
   res.json({ plan: await service.getPlan(req.auth, p(req).id) });
 });
+// BE-052  POST /development-plans  (an accepted AI plan; snake_case, as the AI service drafts it)
+//   -> 201 { plan }  (learning.manage or the employee's line manager)
+developmentPlanRouter.post('/', validate({ body: createPlanSchema }), async (req, res) => {
+  res.status(201).json({ plan: await plans.createPlan(req.auth, req.body) });
+});
+// BE-053  PATCH /development-plans/:id  (id = the saved plan's id)  { changes, source } -> { plan }
+developmentPlanRouter.patch(
+  '/:id',
+  validate({ params: idParams, body: adjustPlanSchema }),
+  async (req, res) => {
+    res.json({ plan: await plans.adjustPlan(req.auth, p(req).id, req.body) });
+  },
+);
