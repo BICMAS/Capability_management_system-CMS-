@@ -99,6 +99,7 @@ model Organisation {
   vacancies         Vacancy[]
   applications      Application[]
   cvBank            CvBankEntry[]
+  talentAssessments TalentAssessment[]
 
   @@map("organisations")
 }
@@ -370,18 +371,19 @@ model Employee {
   createdAt      DateTime      @default(now()) @map("created_at")
   updatedAt      DateTime      @updatedAt @map("updated_at")
 
-  organisation  Organisation         @relation(fields: [organisationId], references: [id], onDelete: Restrict)
-  department    Department?          @relation(fields: [departmentId], references: [id], onDelete: Restrict)
-  jobRole       JobRole?             @relation(fields: [jobRoleId], references: [id], onDelete: Restrict)
-  manager       Employee?            @relation("DirectReports", fields: [managerId], references: [id], onDelete: SetNull)
-  directReports Employee[]           @relation("DirectReports")
-  user          User?                @relation(fields: [userId], references: [id], onDelete: SetNull)
-  capabilities  EmployeeCapability[]
-  changes       WorkforceChange[]
-  assessments   Assessment[]
-  goals         Goal[]
-  evidence      PersonalEvidence[]
-  training      TrainingItem[]
+  organisation      Organisation         @relation(fields: [organisationId], references: [id], onDelete: Restrict)
+  department        Department?          @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  jobRole           JobRole?             @relation(fields: [jobRoleId], references: [id], onDelete: Restrict)
+  manager           Employee?            @relation("DirectReports", fields: [managerId], references: [id], onDelete: SetNull)
+  directReports     Employee[]           @relation("DirectReports")
+  user              User?                @relation(fields: [userId], references: [id], onDelete: SetNull)
+  capabilities      EmployeeCapability[]
+  changes           WorkforceChange[]
+  assessments       Assessment[]
+  goals             Goal[]
+  evidence          PersonalEvidence[]
+  training          TrainingItem[]
+  talentAssessments TalentAssessment[]
 
   @@unique([organisationId, employeeCode])
   @@unique([organisationId, email])
@@ -1082,6 +1084,7 @@ model OrgAssessment {
   questions    OrgAssessmentQuestion[]
   vacancies    Vacancy[]
   candidates   CandidateAssessment[]
+  talent       TalentAssessment[]
 
   @@index([organisationId, status])
   @@map("org_assessments")
@@ -1282,4 +1285,57 @@ model CvBankEntry {
   @@unique([organisationId, email])
   @@index([consentUntil])
   @@map("cv_bank")
+}
+
+/// An approved assessment from the organisation's library, given to an employee to take
+/// (AI Talent Assessment). The AI service reads it to recommend scores; an assessor confirms them.
+model TalentAssessment {
+  id                 String    @id @default(uuid()) @db.Uuid
+  organisationId     String    @map("organisation_id") @db.Uuid
+  orgAssessmentId    String    @map("org_assessment_id") @db.Uuid
+  employeeId         String    @map("employee_id") @db.Uuid
+  // The employee's job role when it was given, and the version of its skills profile.
+  jobRoleId          String    @map("job_role_id") @db.Uuid
+  roleProfileVersion String    @map("role_profile_version")
+  // development or promotion
+  type               String    @default("development")
+  title              String
+  // assigned, in_progress, submitted or reviewed (every rubric row scored)
+  status             String    @default("assigned")
+  dueAt              DateTime? @map("due_at")
+  // The role's skills when it was given, and the assessor's scores:
+  // [{ rowId, skillKey, name, requiredLevel, score, scoreSource, comment, scoredById, scoredAt }]
+  rubric             Json
+  // { [questionId]: { optionId, text, rating } }
+  responses          Json      @default("{}")
+  assignedById       String?   @map("assigned_by_id") @db.Uuid
+  startedAt          DateTime? @map("started_at")
+  submittedAt        DateTime? @map("submitted_at")
+  createdAt          DateTime  @default(now()) @map("created_at")
+  updatedAt          DateTime  @updatedAt @map("updated_at")
+
+  organisation  Organisation             @relation(fields: [organisationId], references: [id], onDelete: Restrict)
+  orgAssessment OrgAssessment            @relation(fields: [orgAssessmentId], references: [id], onDelete: Restrict)
+  employee      Employee                 @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  reports       TalentAssessmentReport[]
+
+  @@index([organisationId, status])
+  @@index([employeeId])
+  @@map("talent_assessments")
+}
+
+/// An AI-assisted report an assessor accepted for a talent assessment.
+model TalentAssessmentReport {
+  id                 String   @id @default(uuid()) @db.Uuid
+  talentAssessmentId String   @map("talent_assessment_id") @db.Uuid
+  report             Json
+  // { type: ai | ai_edited, draft_id, model, prompt_version }
+  source             Json     @default("{}")
+  createdById        String?  @map("created_by_id") @db.Uuid
+  createdAt          DateTime @default(now()) @map("created_at")
+
+  talentAssessment TalentAssessment @relation(fields: [talentAssessmentId], references: [id], onDelete: Cascade)
+
+  @@index([talentAssessmentId])
+  @@map("talent_assessment_reports")
 }
