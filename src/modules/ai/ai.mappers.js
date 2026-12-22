@@ -135,3 +135,28 @@ export function toRoleProfile(jobRole) {
       })),
   };
 }
+
+/**
+ * A skill with what each level looks like (BE-022), for grounding and scoring. Skills have no level
+ * indicators of their own yet, so each level of the organisation's level framework gives one
+ * indicator for the skill. `id` is the skillKey, as in role profiles and capabilities.
+ */
+export function toSkill(skillKey, skill, framework, frameworkUpdatedAt) {
+  const updated = skill.updatedAt > frameworkUpdatedAt ? skill.updatedAt : frameworkUpdatedAt;
+  return {
+    id: skillKey,
+    name: skill.name,
+    description: skill.description || null,
+    category: toCategory(skill.category),
+    status: skill.isActive === false ? 'archived' : 'published',
+    // Changes when the skill or the level framework does.
+    version: updated.toISOString(),
+    levels: framework.map((l) => ({
+      level: l.level,
+      label: l.label,
+      description: l.description || null,
+      indicators: [{ id: `${skillKey}#L${l.level}`, text: `${skill.name}: ${l.description || l.label}` }],
+    })),
+    updated_at: updated.toISOString(),
+  };
+}
