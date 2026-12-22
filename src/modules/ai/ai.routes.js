@@ -1,6 +1,8 @@
 import { Router } from 'express';
 
 import { validate } from '../../middleware/validate.js';
+import { FEATURE as TALENT_ASSESSMENT } from '../recruitment/common.js';
+import * as talent from '../talentAssessments/talentAssessments.service.js';
 import { authenticate, requireFeature, requirePermission } from '../../middleware/auth.js';
 import { AppError } from '../../utils/AppError.js';
 import { idParams, orgUnitsQuery, profileQuery } from './ai.schemas.js';
@@ -54,4 +56,27 @@ aiRouter.get(
   '/roles/:id/profile',
   validate({ params: idParams, query: profileQuery }),
   controller.roleProfile,
+);
+
+// Talent assessments, read with an assessor's token (assessments.view or .manage). Others get 404.
+// BE-060  GET /api/ai/v1/talent/assessments/:id  -> the record and its rubric
+aiRouter.get(
+  '/talent/assessments/:id',
+  requireFeature(TALENT_ASSESSMENT),
+  validate({ params: idParams }),
+  async (req, res) => res.json(await talent.forAi(req.auth, req.validated.params.id)),
+);
+// BE-061  GET /api/ai/v1/talent/assessments/:id/responses  -> { items, next_cursor }
+aiRouter.get(
+  '/talent/assessments/:id/responses',
+  requireFeature(TALENT_ASSESSMENT),
+  validate({ params: idParams }),
+  async (req, res) => res.json(await talent.responsesForAi(req.auth, req.validated.params.id)),
+);
+// BE-068  GET /api/ai/v1/talent/assessments/:id/items  -> { items, next_cursor }  (with the answer key)
+aiRouter.get(
+  '/talent/assessments/:id/items',
+  requireFeature(TALENT_ASSESSMENT),
+  validate({ params: idParams }),
+  async (req, res) => res.json(await talent.itemsForAi(req.auth, req.validated.params.id)),
 );

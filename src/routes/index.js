@@ -31,6 +31,10 @@ import { orgAssessmentRouter } from '../modules/recruitment/orgAssessments.route
 import { vacancyRouter, applicationRouter } from '../modules/recruitment/vacancies.routes.js';
 import { cvBankRouter } from '../modules/recruitment/cvBank.routes.js';
 import { publicRecruitmentRouter } from '../modules/recruitment/public.routes.js';
+import {
+  talentAssessmentRouter,
+  myTalentAssessmentRouter,
+} from '../modules/talentAssessments/talentAssessments.routes.js';
 
 export const apiRouter = Router();
 
@@ -50,6 +54,7 @@ apiRouter.use('/employee-changes', employeeChangeRouter); // two-person approval
 apiRouter.use('/manager', managerRouter); // Manager Hub: the signed-in manager's direct reports
 apiRouter.use('/me', meRouter); // the signed-in employee's own record
 apiRouter.use('/me', growthRouter); // goals, personal evidence, timeline
+apiRouter.use('/me', myTalentAssessmentRouter); // talent assessments given to me (BE-072)
 apiRouter.use('/notifications', notificationRouter); // in-app notifications
 apiRouter.use('/learning', learningRouter); // L&D library
 apiRouter.use('/training-plan', trainingRouter); // training allocated to employees
@@ -68,3 +73,4 @@ apiRouter.use('/vacancies', vacancyRouter);
 apiRouter.use('/applications', applicationRouter);
 apiRouter.use('/cv-bank', cvBankRouter);
 apiRouter.use('/public', publicRecruitmentRouter);
+apiRouter.use('/talent/assessments', talentAssessmentRouter); // AI Talent Assessment

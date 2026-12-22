@@ -381,6 +381,33 @@ The AI service reads data back from `/api/ai/v1` (`src/modules/ai`), also with t
 
 Reviewing the generated skills (approve, edit, submit for review) and employees have no endpoints yet; they come with those screens.
 
+### AI Talent Assessment: `/api/v1/talent/assessments`
+
+An approved assessment from the organisation's library (`/org-assessments`) given to employees to take, then scored by an assessor with the AI service's help. Needs the `talent_assessment` feature (`403 FEATURE_NOT_ENABLED` otherwise). The BE-xxx numbers are the AI service's names for these endpoints (`ai-service/src/cfp_ai/config/backend-endpoints.registry.yaml` in the frontend repo).
+
+| Endpoint                                               | Who                                        | Body                                                                         | Response                                                                        |
+| ------------------------------------------------------ | ------------------------------------------ | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `GET /talent/assessments?status=&employeeId=`          | `assessments.view` or `assessments.manage` |                                                                              | `{ assessments }`                                                               |
+| `POST /talent/assessments`                             | `assessments.manage`                       | `{ orgAssessmentId, employeeIds, type?, dueAt?, title? }`                    | `201 { assessments, skipped: [{ employeeId, name, reason }] }`                  |
+| `DELETE /talent/assessments/:id`                       | `assessments.manage`                       |                                                                              | `204`; `409 ALREADY_SUBMITTED`                                                  |
+| `GET /me/assessments` (BE-072)                         | the signed-in employee                     |                                                                              | `{ assessments: [{ assessment_id, title, type, status, due_at, item_count }] }` |
+| `GET /talent/assessments/:id/delivery` (BE-069)        | the employee it was given to               |                                                                              | `{ assessment }` with `items`, without the answer key                           |
+| `POST /talent/assessments/:id/responses` (BE-073)      | the employee it was given to               | `{ responses: [{ item_id, selected_option_key, response_text?, rating? }] }` | `{ status: "submitted", submitted_at }`; `422 RESPONSES_INCOMPLETE`             |
+| `PATCH /talent/assessments/:id/rubric/:rowId` (BE-063) | `assessments.manage`                       | `{ score, score_source, comment? }`                                          | `{ assessment }`; `409 NOT_SUBMITTED`                                           |
+| `POST /talent/assessments/:id/reports` (BE-067)        | `assessments.manage`                       | `{ report, source }`                                                         | `201 { report: { id, created_at } }`                                            |
+
+- Only an `approved` library assessment with questions can be given (`422 ASSESSMENT_NOT_APPROVED`, `ASSESSMENT_EMPTY`). `type` is `development` (default) or `promotion`; `dueAt` is `YYYY-MM-DD`; `title` defaults to the library assessment's name.
+- The rubric is the employee's job role skills when it is given: only an agreed profile (`approved` or `published`), and only its approved skills with a required level. Employees who cannot take it are skipped with the reason: not a current employee, already has this assessment open, no job role, no agreed profile, or no approved skills with a level.
+- Status: `assigned` → `in_progress` (the employee opens it) → `submitted` → `reviewed` (every rubric row scored). The employee sees `reviewed` as `submitted`.
+- Every library question is answered by picking one option, so each item is a `situational_judgement` item and needs a `selected_option_key`. The employee submits all answers at once. Anyone else asking for an assessment gets `404`.
+- Scores are 0–10 with `score_source` `human`, `ai_accepted` or `ai_overridden`. Confirmed scores stay on the talent assessment; they do not change the employee's capability levels.
+
+The AI service reads them at `/api/ai/v1`, with an assessor's token (`assessments.view` or `assessments.manage`; anyone else gets `404`):
+
+- `GET /talent/assessments/:id` (BE-060): `{ id, type, subject: { type: "employee", id }, role_id, role_profile_version, status, rubric_version, rubric: [{ row_id, skill_id, required_level, score, score_source }], library_item_ids, created_by, title, objectives }`. `skill_id` is the same `skillKey` as the role profile.
+- `GET /talent/assessments/:id/responses` (BE-061): `{ items, next_cursor }`, empty until submitted.
+- `GET /talent/assessments/:id/items` (BE-068): `{ items, next_cursor }`, the questions with the answer key: a correct option scores `5`, others `1`. A question's competency is matched to a rubric skill by name for its `skill_ids` and `target_level`.
+
 ### Manager Hub: `/api/v1/manager` and `/api/v1/me`
 
 The team lead's dashboard. A manager's team is their direct reports: employees whose `managerId` is the signed-in user's employee record (`employees.user_id`). No access-role permission is needed; a manager only sees their own reports and an employee only themself. Accounts without an employee record get `404 NO_EMPLOYEE_RECORD`; super admins get 403. Every route here needs the organisation's `assessments` feature, otherwise `403 FEATURE_NOT_ENABLED`.
