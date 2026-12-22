@@ -5,7 +5,7 @@ import { FEATURE as TALENT_ASSESSMENT } from '../recruitment/common.js';
 import * as talent from '../talentAssessments/talentAssessments.service.js';
 import { authenticate, requireFeature, requirePermission } from '../../middleware/auth.js';
 import { AppError } from '../../utils/AppError.js';
-import { idParams, orgUnitsQuery, profileQuery } from './ai.schemas.js';
+import { idParams, orgUnitsQuery, profileQuery, skillParams } from './ai.schemas.js';
 import * as controller from './ai.controller.js';
 
 /**
@@ -47,6 +47,9 @@ aiRouter.get(
   validate({ query: orgUnitsQuery }),
   controller.orgUnits,
 );
+
+// BE-022  GET /api/ai/v1/skills/:skillId  (a skillKey, URL-encoded: ref%3Ascty, name%3Acustomer%20focus)
+aiRouter.get('/skills/:skillId', validate({ params: skillParams }), controller.skill);
 
 // BE-024  GET /api/ai/v1/roles/:id  (a job role)
 aiRouter.get('/roles/:id', validate({ params: idParams }), controller.role);

@@ -28,3 +28,7 @@ export async function roleProfile(req, res) {
   const { params, query } = req.validated;
   res.json(await aiService.getRoleProfile(req.auth, params.id, query.version));
 }
+
+export async function skill(req, res) {
+  res.json(await aiService.getSkill(req.auth, req.validated.params.skillId));
+}

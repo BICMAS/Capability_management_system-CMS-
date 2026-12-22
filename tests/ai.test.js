@@ -11,6 +11,8 @@ vi.mock('../src/lib/prisma.js', () => {
       jobRole: model(),
       employee: model(),
       employeeCapability: model(),
+      skill: model(),
+      jobRoleSkill: model(),
       $executeRaw: vi.fn(),
       $disconnect: vi.fn(),
     },
@@ -336,5 +338,104 @@ describe('GET /roles/:id and /roles/:id/profile', () => {
   it('never returns a draft profile', async () => {
     prisma.jobRole.findFirst.mockResolvedValue(jobRole({ status: 'DRAFT', profileGeneratedAt: WHEN }));
     expect((await get(`/roles/${ROLE}/profile`, viewer())).status).toBe(404);
+  });
+});
+
+describe('GET /skills/:skillId (BE-022)', () => {
+  const SKILL_TIME = new Date('2026-12-10T00:00:00Z');
+  const ORG_TIME = new Date('2026-12-15T00:00:00Z');
+  const organisation = (levelFramework = null) =>
+    prisma.organisation.findUnique.mockResolvedValue({ levelFramework, updatedAt: ORG_TIME });
+
+  it('gives a library skill with one indicator per framework level', async () => {
+    prisma.skill.findFirst.mockResolvedValue({
+      name: 'Customer focus',
+      category: 'Behavioural',
+      description: 'Puts customers first',
+      isActive: true,
+      updatedAt: SKILL_TIME,
+    });
+    organisation([{ level: 4, label: 'Trusted', description: 'Handles difficult customers alone' }]);
+    const res = await get(`/skills/${encodeURIComponent('name:Customer  Focus')}`, as());
+
+    expect(res.status).toBe(200);
+    expect(prisma.skill.findFirst.mock.calls[0][0].where).toEqual({
+      organisationId: ORG,
+      nameKey: 'customer focus',
+    });
+    expect(res.body).toMatchObject({
+      id: 'name:customer focus',
+      name: 'Customer focus',
+      description: 'Puts customers first',
+      category: 'behavioural',
+      status: 'published',
+      version: ORG_TIME.toISOString(),
+      updated_at: ORG_TIME.toISOString(),
+    });
+    expect(res.body.levels).toHaveLength(7);
+    expect(res.body.levels[3]).toEqual({
+      level: 4,
+      label: 'Trusted',
+      description: 'Handles difficult customers alone',
+      indicators: [
+        { id: 'name:customer focus#L4', text: 'Customer focus: Handles difficult customers alone' },
+      ],
+    });
+    expect(res.body.levels[0]).toMatchObject({ level: 1, label: 'Follow' }); // the default for levels not set
+  });
+
+  it('falls back to a job role skill, approved ones first', async () => {
+    prisma.skill.findFirst.mockResolvedValue(null);
+    prisma.jobRoleSkill.findFirst.mockResolvedValue({
+      name: 'Information security',
+      category: null,
+      description: null,
+      updatedAt: SKILL_TIME,
+    });
+    organisation();
+    const res = await get(`/skills/${encodeURIComponent('ref:SCTY')}`, as());
+
+    expect(res.status).toBe(200);
+    expect(prisma.skill.findFirst.mock.calls[0][0].where).toEqual({
+      organisationId: ORG,
+      ref: { equals: 'SCTY', mode: 'insensitive' },
+    });
+    const query = prisma.jobRoleSkill.findFirst.mock.calls[0][0];
+    expect(query.where).toEqual({
+      jobRole: { organisationId: ORG },
+      skillRef: { equals: 'SCTY', mode: 'insensitive' },
+    });
+    expect(query.orderBy).toEqual([{ isApproved: 'desc' }, { updatedAt: 'desc' }]);
+    expect(res.body).toMatchObject({
+      id: 'ref:scty',
+      name: 'Information security',
+      category: 'technical',
+      description: null,
+    });
+  });
+
+  it('marks an inactive library skill archived', async () => {
+    prisma.skill.findFirst.mockResolvedValue({
+      name: 'Typing',
+      category: 'technical',
+      description: '',
+      isActive: false,
+      updatedAt: SKILL_TIME,
+    });
+    organisation();
+    const res = await get('/skills/name%3Atyping', as());
+    expect(res.body.status).toBe('archived');
+  });
+
+  it('is not found when no skill matches', async () => {
+    prisma.skill.findFirst.mockResolvedValue(null);
+    prisma.jobRoleSkill.findFirst.mockResolvedValue(null);
+    const res = await get('/skills/name%3Aunknown', as());
+    expect(res.status).toBe(404);
+  });
+
+  it('needs a skillKey', async () => {
+    const res = await get('/skills/customer-focus', as());
+    expect(res.status).toBe(400);
   });
 });
