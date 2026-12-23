@@ -7,6 +7,7 @@ vi.mock('../src/lib/prisma.js', () => {
     findFirst: vi.fn(),
     findMany: vi.fn(),
     count: vi.fn(),
+    createMany: vi.fn(),
     groupBy: vi.fn(),
     create: vi.fn(),
     update: vi.fn(),
@@ -19,6 +20,7 @@ vi.mock('../src/lib/prisma.js', () => {
       jobRole: model(),
       employee: model(),
       $executeRaw: vi.fn(),
+      $transaction: vi.fn(),
       $disconnect: vi.fn(),
     },
   };
@@ -77,6 +79,7 @@ function mockStructure() {
 beforeEach(() => {
   vi.resetAllMocks();
   prisma.$executeRaw.mockResolvedValue(1);
+  prisma.department.findMany.mockResolvedValue([]); // the department tree
 });
 
 describe('percent', () => {
@@ -210,10 +213,10 @@ describe('departments', () => {
       .trim()
       .split('\r\n');
     expect(lines[0]).toBe(
-      'name,short_name,core,roles,team_size,approved_profiles,pending_profiles,draft_profiles,health_percent',
+      'name,parent,path,short_name,core,roles,team_size,approved_profiles,pending_profiles,draft_profiles,health_percent',
     );
     // Formulas are neutralised and quotes escaped.
-    expect(lines[1]).toBe(`"'=HYPERLINK(""x"")",Finance,yes,18,40,6,9,3,33`);
+    expect(lines[1]).toBe(`"'=HYPERLINK(""x"")",,"'=HYPERLINK(""x"")",Finance,yes,18,40,6,9,3,33`);
   });
 
   it('shows one department with its job roles', async () => {
@@ -314,5 +317,117 @@ describe('departments', () => {
       (await request(app).post('/api/v1/org/departments').set(viewer).send({ name: 'Legal' })).status,
     ).toBe(403);
     expect((await request(app).delete(`/api/v1/org/departments/${FIN}`).set(viewer)).status).toBe(403);
+  });
+});
+
+describe('sub-departments', () => {
+  // Technology > Infrastructure > Networks > Wireless > Access points (5 levels), plus Legal.
+  const ids = ['a', 'b', 'c', 'd', 'e'].map((x) => `${x.repeat(8)}-0000-4000-8000-000000000000`);
+  const tree = [
+    { id: ids[0], name: 'Technology', shortName: null, parentId: null },
+    { id: ids[1], name: 'Infrastructure', shortName: null, parentId: ids[0] },
+    { id: ids[2], name: 'Networks', shortName: null, parentId: ids[1] },
+    { id: ids[3], name: 'Wireless', shortName: null, parentId: ids[2] },
+    { id: ids[4], name: 'Access points', shortName: null, parentId: ids[3] },
+    { id: LEGAL, name: 'Legal', shortName: null, parentId: null },
+  ];
+  beforeEach(() => prisma.department.findMany.mockResolvedValue(tree));
+
+  it('refuses to put a department under one of its own sub-departments', async () => {
+    prisma.department.findFirst.mockResolvedValueOnce(tree[1]);
+    const res = await request(app)
+      .patch(`/api/v1/org/departments/${ids[1]}`)
+      .set(admin())
+      .send({ parentId: ids[3] });
+    expect(res.status).toBe(422);
+    expect(res.body.error.code).toBe('DEPARTMENT_LOOP');
+    expect(prisma.department.update).not.toHaveBeenCalled();
+  });
+
+  it('refuses a sixth level', async () => {
+    prisma.department.findFirst.mockResolvedValueOnce(null); // name free
+    const res = await request(app)
+      .post('/api/v1/org/departments')
+      .set(admin())
+      .send({ name: 'Too deep', parentId: ids[4] });
+    expect(res.status).toBe(422);
+    expect(res.body.error.code).toBe('TOO_DEEP');
+  });
+
+  it('refuses to move a branch where it would end up too deep', async () => {
+    // Infrastructure's branch is 4 levels; under Legal (level 1) it reaches level 5: allowed.
+    prisma.department.findFirst.mockResolvedValueOnce(tree[1]).mockResolvedValueOnce(tree[1]);
+    prisma.department.update.mockResolvedValue({ id: ids[1] });
+    prisma.jobRole.groupBy.mockResolvedValue([]);
+    prisma.employee.groupBy.mockResolvedValue([]);
+    prisma.jobRole.findMany.mockResolvedValue([]);
+    const ok = await request(app)
+      .patch(`/api/v1/org/departments/${ids[1]}`)
+      .set(admin())
+      .send({ parentId: LEGAL });
+    expect(ok.status).toBe(200);
+    // Technology's branch is 5 levels; under Legal it would reach level 6.
+    prisma.department.findFirst.mockResolvedValueOnce(tree[0]);
+    const deep = await request(app)
+      .patch(`/api/v1/org/departments/${ids[0]}`)
+      .set(admin())
+      .send({ parentId: LEGAL });
+    expect(deep.status).toBe(422);
+    expect(deep.body.error.code).toBe('TOO_DEEP');
+  });
+
+  it('keeps a department with sub-departments', async () => {
+    prisma.department.findFirst.mockResolvedValueOnce(tree[0]);
+    prisma.department.count.mockResolvedValue(1);
+    const res = await request(app).delete(`/api/v1/org/departments/${ids[0]}`).set(admin());
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('HAS_SUB_DEPARTMENTS');
+  });
+
+  it('lists departments as a tree with paths', async () => {
+    prisma.jobRole.groupBy.mockResolvedValue([]);
+    prisma.employee.groupBy.mockResolvedValue([{ departmentId: ids[2], _count: { _all: 4 } }]);
+    const res = await request(app).get('/api/v1/org/departments?view=tree').set(admin());
+    expect(res.status).toBe(200);
+    expect(res.body.departments.map((d) => d.name)).toEqual(['Legal', 'Technology']);
+    const tech = res.body.departments[1];
+    expect(tech.withSubDepartments).toEqual({ departments: 5, roleCount: 0, teamSize: 4 });
+    expect(tech.children[0].children[0].path).toEqual(['Technology', 'Infrastructure', 'Networks']);
+    expect(tech.children[0].children[0].level).toBe(3);
+  });
+
+  it('imports departments with parents, parents first', async () => {
+    prisma.jobRole.findMany.mockResolvedValue([]);
+    prisma.$transaction.mockImplementation(async (fn) => fn(prisma));
+    let n = 0;
+    prisma.department.create.mockImplementation(async () => ({ id: `new-${++n}` }));
+    const bad = await request(app)
+      .post('/api/v1/org/import')
+      .set(admin())
+      .send({
+        departments: [
+          { name: 'Payroll', parent: 'People' },
+          { name: 'People', parent: 'Legal' },
+          { name: 'Loop A', parent: 'Loop B' },
+          { name: 'Loop B', parent: 'Loop A' },
+        ],
+        dryRun: true,
+      });
+    expect(bad.body.valid).toBe(false);
+    expect(bad.body.errors.map((e) => e.row)).toEqual([3, 4]);
+    const ok = await request(app)
+      .post('/api/v1/org/import')
+      .set(admin())
+      .send({
+        departments: [
+          { name: 'Payroll', parent: 'People' },
+          { name: 'People', parent: 'Legal' },
+        ],
+      });
+    expect(ok.status).toBe(200);
+    expect(prisma.department.create.mock.calls.map((c) => [c[0].data.name, c[0].data.parentId])).toEqual([
+      ['People', LEGAL],
+      ['Payroll', 'new-1'],
+    ]);
   });
 });

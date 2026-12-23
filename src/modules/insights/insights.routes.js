@@ -30,6 +30,17 @@ insightsRouter.get('/overview', validate({ query }), async (req, res) => {
 insightsRouter.get('/gaps', validate({ query: gapsQuery }), async (req, res) => {
   res.json(await service.gaps(req.auth, req.validated.query));
 });
+const cyclesQuery = z.object({
+  departmentId: z.uuid({ error: 'Invalid department id' }).optional(),
+  limit: z.coerce.number().int().min(1).max(12).default(3),
+});
+
+// GET /insights/cycles?departmentId=&limit=3
+//   -> { cycles: [{ id, name, endsOn, people, capabilityScore, requirementsChanged, changedRequirements, departments }],
+//        improvements: { compared, gapsClosed, list } }
+insightsRouter.get('/cycles', validate({ query: cyclesQuery }), async (req, res) => {
+  res.json(await service.cycles(req.auth, req.validated.query));
+});
 // GET /insights/learning?departmentId=&from=&to= -> { period, training, trainedVsUntrained, bySkill, topResources }
 insightsRouter.get('/learning', validate({ query }), async (req, res) => {
   res.json(await service.learning(req.auth, req.validated.query));

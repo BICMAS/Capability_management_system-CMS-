@@ -157,6 +157,9 @@ describe('GET /api/v1/job-roles (Roles Directory)', () => {
   });
 
   it('filters and sorts', async () => {
+    prisma.department.findMany.mockResolvedValue([
+      { id: FIN, name: 'Finance', shortName: null, parentId: null },
+    ]);
     prisma.jobRole.findMany.mockResolvedValue([]);
     prisma.jobRole.groupBy.mockResolvedValue([]);
     const res = await request(app)
@@ -168,7 +171,7 @@ describe('GET /api/v1/job-roles (Roles Directory)', () => {
     const query = prisma.jobRole.findMany.mock.calls[0][0];
     expect(query.where).toEqual({
       organisationId: ORG,
-      departmentId: FIN,
+      departmentId: { in: [FIN] }, // and its sub-departments
       status: 'NOT_PROFILED',
       title: { contains: 'analyst', mode: 'insensitive' },
     });

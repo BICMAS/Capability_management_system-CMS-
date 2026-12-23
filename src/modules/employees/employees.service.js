@@ -2,6 +2,7 @@ import { prisma } from '../../lib/prisma.js';
 import { AppError } from '../../utils/AppError.js';
 import { isUniqueViolation } from '../../utils/prismaErrors.js';
 import { MAPPING_VALUES } from './employees.schemas.js';
+import { inDepartment } from '../../lib/departments.js';
 
 const MAPPING_KEYS = Object.fromEntries(Object.entries(MAPPING_VALUES).map(([k, v]) => [v, k]));
 
@@ -66,7 +67,7 @@ export async function listEmployees(organisationId, query) {
     organisationId,
     ...(status === 'current' && { removedAt: null }),
     ...(status === 'removed' && { removedAt: { not: null } }),
-    ...(departmentId && { departmentId }),
+    ...(departmentId && { departmentId: await inDepartment(organisationId, departmentId) }),
     ...(jobRoleId && { jobRoleId }),
     ...(managerId && { managerId }),
     ...(mappingStatus && { mappingStatus: MAPPING_VALUES[mappingStatus] }),
