@@ -100,6 +100,7 @@ model Organisation {
   applications      Application[]
   cvBank            CvBankEntry[]
   talentAssessments TalentAssessment[]
+  developmentPlans  DevelopmentPlan[]
 
   @@map("organisations")
 }
@@ -389,6 +390,7 @@ model Employee {
   evidence          PersonalEvidence[]
   training          TrainingItem[]
   talentAssessments TalentAssessment[]
+  developmentPlans  DevelopmentPlan[]
 
   @@unique([organisationId, employeeCode])
   @@unique([organisationId, email])
@@ -840,28 +842,40 @@ model Skill {
 
 /// An employee's own growth goal.
 model Goal {
-  id             String    @id @default(uuid()) @db.Uuid
-  organisationId String    @map("organisation_id") @db.Uuid
-  employeeId     String    @map("employee_id") @db.Uuid
-  title          String
-  description    String    @default("")
-  skillKey       String?   @map("skill_key")
-  skillName      String?   @map("skill_name")
-  targetLevel    Int?      @map("target_level")
-  dueDate        DateTime? @map("due_date") @db.Date
+  id                  String    @id @default(uuid()) @db.Uuid
+  organisationId      String    @map("organisation_id") @db.Uuid
+  employeeId          String    @map("employee_id") @db.Uuid
+  title               String
+  description         String    @default("")
+  skillKey            String?   @map("skill_key")
+  skillName           String?   @map("skill_name")
+  targetLevel         Int?      @map("target_level")
+  dueDate             DateTime? @map("due_date") @db.Date
   // "active", "completed" or "cancelled".
-  status         String    @default("active")
-  progress       Int       @default(0)
-  progressNote   String?   @map("progress_note")
-  completedAt    DateTime? @map("completed_at")
-  createdAt      DateTime  @default(now()) @map("created_at")
-  updatedAt      DateTime  @updatedAt @map("updated_at")
+  status              String    @default("active")
+  progress            Int       @default(0)
+  progressNote        String?   @map("progress_note")
+  completedAt         DateTime? @map("completed_at")
+  createdAt           DateTime  @default(now()) @map("created_at")
+  updatedAt           DateTime  @updatedAt @map("updated_at")
+  // Set when the goal belongs to a development plan (see DevelopmentPlan).
+  planId              String?   @map("plan_id") @db.Uuid
+  fromLevel           Int?      @map("from_level")
+  priority            String?
+  expectedOutcomes    String[]  @default([]) @map("expected_outcomes")
+  successIndicatorIds String[]  @default([]) @map("success_indicator_ids")
+  // [{ title, dueDate, measure }]
+  milestones          Json?
+  sortOrder           Int       @default(0) @map("sort_order")
 
-  organisation Organisation       @relation(fields: [organisationId], references: [id], onDelete: Restrict)
-  employee     Employee           @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  organisation Organisation            @relation(fields: [organisationId], references: [id], onDelete: Restrict)
+  employee     Employee                @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  plan         DevelopmentPlan?        @relation(fields: [planId], references: [id], onDelete: Cascade)
   evidence     PersonalEvidence[]
+  planActions  DevelopmentPlanAction[]
 
   @@index([employeeId, status])
+  @@index([planId])
   @@map("goals")
 }
 
@@ -960,8 +974,9 @@ model LearningResource {
   createdAt       DateTime @default(now()) @map("created_at")
   updatedAt       DateTime @updatedAt @map("updated_at")
 
-  organisation Organisation   @relation(fields: [organisationId], references: [id], onDelete: Restrict)
+  organisation Organisation            @relation(fields: [organisationId], references: [id], onDelete: Restrict)
   training     TrainingItem[]
+  planActions  DevelopmentPlanAction[]
 
   @@index([organisationId, isActive])
   @@map("learning_resources")
@@ -986,13 +1001,77 @@ model TrainingItem {
   createdAt      DateTime  @default(now()) @map("created_at")
   updatedAt      DateTime  @updatedAt @map("updated_at")
 
-  organisation Organisation      @relation(fields: [organisationId], references: [id], onDelete: Restrict)
-  employee     Employee          @relation(fields: [employeeId], references: [id], onDelete: Cascade)
-  resource     LearningResource? @relation(fields: [resourceId], references: [id], onDelete: SetNull)
+  organisation Organisation           @relation(fields: [organisationId], references: [id], onDelete: Restrict)
+  employee     Employee               @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  resource     LearningResource?      @relation(fields: [resourceId], references: [id], onDelete: SetNull)
+  planAction   DevelopmentPlanAction?
 
   @@index([organisationId, status])
   @@index([employeeId])
   @@map("training_items")
+}
+
+/// A development plan for one employee, usually accepted from an AI draft: goals (Goal rows with
+/// planId) and their actions. Accepting a new plan archives the employee's previous active one.
+model DevelopmentPlan {
+  id              String    @id @default(uuid()) @db.Uuid
+  organisationId  String    @map("organisation_id") @db.Uuid
+  employeeId      String    @map("employee_id") @db.Uuid
+  // The employee who owns the plan (usually the employee themself).
+  ownerEmployeeId String?   @map("owner_employee_id") @db.Uuid
+  jobRoleId       String?   @map("job_role_id") @db.Uuid
+  profileVersion  String?   @map("profile_version")
+  startDate       DateTime? @map("start_date") @db.Date
+  endDate         DateTime? @map("end_date") @db.Date
+  objectives      String[]  @default([])
+  // draft, active, completed or archived
+  status          String    @default("active")
+  // { type: manual | ai | ai_edited, draftId, model, promptVersion }
+  source          Json?
+  // Each accepted adjustment: { at, byUserId, source, changes: [{ op, goalRef, actionRef, reason }] }
+  history         Json      @default("[]")
+  createdById     String?   @map("created_by_id") @db.Uuid
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  organisation Organisation            @relation(fields: [organisationId], references: [id], onDelete: Restrict)
+  employee     Employee                @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  goals        Goal[]
+  actions      DevelopmentPlanAction[]
+
+  @@index([organisationId, employeeId, status])
+  @@map("development_plans")
+}
+
+/// One action towards a plan goal. An action that uses a learning resource also has a TrainingItem,
+/// which carries its progress.
+model DevelopmentPlanAction {
+  id                  String    @id @default(uuid()) @db.Uuid
+  planId              String    @map("plan_id") @db.Uuid
+  goalId              String    @map("goal_id") @db.Uuid
+  // learning, workplace_practice, coaching_scenario, mentoring or evidence
+  type                String
+  title               String
+  description         String    @default("")
+  resourceId          String?   @map("resource_id") @db.Uuid
+  scenarioId          String?   @map("scenario_id")
+  successIndicatorIds String[]  @default([]) @map("success_indicator_ids")
+  dueDate             DateTime? @map("due_date") @db.Date
+  // not_started, in_progress, done or removed (from the training item when there is one)
+  status              String    @default("not_started")
+  trainingItemId      String?   @unique @map("training_item_id") @db.Uuid
+  sortOrder           Int       @default(0) @map("sort_order")
+  createdAt           DateTime  @default(now()) @map("created_at")
+  updatedAt           DateTime  @updatedAt @map("updated_at")
+
+  plan         DevelopmentPlan   @relation(fields: [planId], references: [id], onDelete: Cascade)
+  goal         Goal              @relation(fields: [goalId], references: [id], onDelete: Cascade)
+  resource     LearningResource? @relation(fields: [resourceId], references: [id], onDelete: SetNull)
+  trainingItem TrainingItem?     @relation(fields: [trainingItemId], references: [id], onDelete: SetNull)
+
+  @@index([planId])
+  @@index([goalId])
+  @@map("development_plan_actions")
 }
 
 /// Every change made through the API, and every sign-in attempt.
