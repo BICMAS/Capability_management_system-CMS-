@@ -14,6 +14,7 @@ import {
   toSkill,
 } from './ai.mappers.js';
 import { nameKeyOf } from '../settings/settings.service.js';
+import { planById, plansOf } from '../developmentPlans/developmentPlans.service.js';
 
 /**
  * Read-only data for the AI service. It calls with the signed-in user's own token, so every query
@@ -234,4 +235,22 @@ export async function getSkill(auth, skillKey) {
     frameworkOf(organisation?.levelFramework),
     organisation?.updatedAt ?? skill.updatedAt,
   );
+}
+
+// BE-050  GET /api/ai/v1/development-plans?employee_id=&status=
+export async function getDevelopmentPlans(auth, { employee_id: employeeId, status }) {
+  await visibleEmployee(auth, employeeId, { id: true });
+  return { items: await plansOf(auth.organisationId, employeeId, status), next_cursor: null };
+}
+
+// BE-051  GET /api/ai/v1/development-plans/:id  (a plan whose employee the caller may not see is not found)
+export async function getDevelopmentPlan(auth, id) {
+  const plan = await planById(auth.organisationId, id);
+  if (!plan) throw AppError.notFound('Development plan not found');
+  try {
+    await visibleEmployee(auth, plan.employee_id, { id: true });
+  } catch {
+    throw AppError.notFound('Development plan not found');
+  }
+  return plan;
 }

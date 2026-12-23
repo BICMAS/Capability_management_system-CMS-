@@ -6,6 +6,7 @@ import * as talent from '../talentAssessments/talentAssessments.service.js';
 import { authenticate, requireFeature, requirePermission } from '../../middleware/auth.js';
 import { AppError } from '../../utils/AppError.js';
 import { idParams, orgUnitsQuery, profileQuery, skillParams } from './ai.schemas.js';
+import { plansQuery } from '../developmentPlans/developmentPlans.schemas.js';
 import * as controller from './ai.controller.js';
 
 /**
@@ -50,6 +51,21 @@ aiRouter.get(
 
 // BE-022  GET /api/ai/v1/skills/:skillId  (a skillKey, URL-encoded: ref%3Ascty, name%3Acustomer%20focus)
 aiRouter.get('/skills/:skillId', validate({ params: skillParams }), controller.skill);
+
+// BE-050  GET /api/ai/v1/development-plans?employee_id=&status=  -> { items, next_cursor }
+// BE-051  GET /api/ai/v1/development-plans/:id  (development plans are part of the L&D Library feature)
+aiRouter.get(
+  '/development-plans',
+  requireFeature('ld_library'),
+  validate({ query: plansQuery }),
+  controller.developmentPlans,
+);
+aiRouter.get(
+  '/development-plans/:id',
+  requireFeature('ld_library'),
+  validate({ params: idParams }),
+  controller.developmentPlan,
+);
 
 // BE-024  GET /api/ai/v1/roles/:id  (a job role)
 aiRouter.get('/roles/:id', validate({ params: idParams }), controller.role);
