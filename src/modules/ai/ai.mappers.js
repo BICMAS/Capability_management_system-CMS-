@@ -160,3 +160,50 @@ export function toSkill(skillKey, skill, framework, frameworkUpdatedAt) {
     updated_at: updated.toISOString(),
   };
 }
+
+/** BE-040, BE-041: a learning library resource as a catalogue item. */
+export function toCatalogueItem(resource) {
+  return {
+    id: resource.id,
+    title: resource.title,
+    description: resource.description || null,
+    // course, article, video, book, workshop or mentoring
+    kind: resource.type,
+    provider: resource.provider || null,
+    format: null, // not recorded
+    duration_minutes: resource.durationMinutes ?? null,
+    skill_ids: resource.skillKeys,
+    target_levels: resource.level ? [resource.level] : [],
+    tags: [],
+    status: resource.isActive ? 'active' : 'retired',
+    scenario_id: null, // no AI coaching items in the library yet
+    updated_at: resource.updatedAt.toISOString(),
+  };
+}
+
+const RECORD_STATUS = {
+  assigned: 'enrolled',
+  in_progress: 'in_progress',
+  completed: 'completed',
+  cancelled: 'withdrawn',
+};
+
+/** BE-042: training allocated to an employee, from the library or entered by hand. */
+export function toLearningRecord(training) {
+  const resource = training.resource ?? null;
+  return {
+    id: training.id,
+    record_type: resource ? (resource.type === 'workshop' ? 'workshop' : 'course') : 'external',
+    source: resource ? 'catalogue' : 'external',
+    catalogue_item_id: resource ? training.resourceId : null,
+    title: training.title,
+    provider: resource?.provider || null,
+    skill_ids: training.skillKey ? [training.skillKey] : (resource?.skillKeys ?? []),
+    status: RECORD_STATUS[training.status] ?? 'enrolled',
+    progress_pct: { assigned: 0, completed: 100 }[training.status] ?? null,
+    started_at: training.startedAt?.toISOString() ?? null,
+    completed_at: training.completedAt?.toISOString() ?? null,
+    expires_at: null,
+    due_date: training.dueDate ? training.dueDate.toISOString().slice(0, 10) : null,
+  };
+}
