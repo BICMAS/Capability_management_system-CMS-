@@ -10,7 +10,8 @@ import { skillNamed } from '../growth/growth.service.js';
  * employee's growth page) and actions. An action that uses a learning resource also gets a
  * TrainingItem, so it shows on the Training Plan and carries its own progress.
  *
- * The app saves a plan once a line manager or learning manager accepts the AI's draft (POST), and
+ * The app saves a plan once the employee's line manager or HR (learning.manage) accepts the AI's
+ * draft (POST), and
  * an accepted adjustment (PATCH). The AI service reads plans back through /api/ai/v1 (GET).
  */
 
@@ -54,7 +55,7 @@ async function plannableEmployee(auth, employeeId) {
     throw new AppError(
       403,
       'NOT_THEIR_MANAGER',
-      "Only the employee's line manager or a learning manager can accept a development plan",
+      "Only HR or the employee's line manager can save this development plan",
     );
   }
   return employee;
