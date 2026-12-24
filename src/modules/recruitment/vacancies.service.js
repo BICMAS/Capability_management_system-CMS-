@@ -4,6 +4,7 @@ import { env } from '../../config/env.js';
 import { AppError } from '../../utils/AppError.js';
 import { has, need, actorName, claim, day, today, toDate } from './common.js';
 import { checkApprover, approvers } from './orgAssessments.service.js';
+import { inDepartment } from '../../lib/departments.js';
 
 export const STAGES = [
   'new',
@@ -102,7 +103,7 @@ export async function list(auth, { status, search, departmentId, page, pageSize 
   const where = {
     ...visibleWhere(auth),
     ...(status && { status }),
-    ...(departmentId && { departmentId }),
+    ...(departmentId && { departmentId: await inDepartment(auth.organisationId, departmentId) }),
     ...(search && { title: { contains: search, mode: 'insensitive' } }),
   };
   const [total, rows, byStatus] = await Promise.all([

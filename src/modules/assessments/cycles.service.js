@@ -5,6 +5,7 @@ import { isUniqueViolation } from '../../utils/prismaErrors.js';
 import { AGREED_PROFILE_STATUSES } from '../../lib/profileStatus.js';
 import { skillKeyOf } from '../../lib/skillKey.js';
 import { listVisibleAssessments, syncCapabilities } from './assessments.service.js';
+import { inDepartment } from '../../lib/departments.js';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const day = (d) => (d ? d.toISOString().slice(0, 10) : null);
@@ -179,7 +180,11 @@ export async function scheduleYear(auth, { scope, year, cyclesPerYear }) {
  */
 async function eligibility(organisationId, departmentId, cycleId) {
   const employees = await prisma.employee.findMany({
-    where: { organisationId, removedAt: null, ...(departmentId && { departmentId }) },
+    where: {
+      organisationId,
+      removedAt: null,
+      ...(departmentId && { departmentId: await inDepartment(organisationId, departmentId) }),
+    },
     select: {
       id: true,
       fullName: true,

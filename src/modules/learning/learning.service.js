@@ -4,6 +4,7 @@ import { notify } from '../../lib/notify.js';
 import { skillKeyOf } from '../../lib/skillKey.js';
 import { withCapabilities } from '../capabilities/capabilities.service.js';
 import { skillNamed } from '../growth/growth.service.js';
+import { inDepartment } from '../../lib/departments.js';
 
 const day = (d) => (d ? d.toISOString().slice(0, 10) : null);
 const today = () => new Date().toISOString().slice(0, 10);
@@ -351,7 +352,7 @@ async function plansFor(employees) {
 
 export async function listPlans(auth, { search, departmentId }) {
   const employees = await visibleEmployees(auth, {
-    ...(departmentId && { departmentId }),
+    ...(departmentId && { departmentId: await inDepartment(auth.organisationId, departmentId) }),
     ...(search && { fullName: { contains: search, mode: 'insensitive' } }),
   });
   const plans = await plansFor(employees);

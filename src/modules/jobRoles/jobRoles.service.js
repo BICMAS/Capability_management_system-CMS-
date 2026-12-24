@@ -5,6 +5,7 @@ import { AppError } from '../../utils/AppError.js';
 import { isUniqueViolation } from '../../utils/prismaErrors.js';
 import { PROFILE_BUCKET } from '../structure/structure.service.js';
 import { STATUS_VALUES } from './jobRoles.schemas.js';
+import { inDepartment } from '../../lib/departments.js';
 
 const listSelect = {
   id: true,
@@ -117,7 +118,7 @@ export async function listJobRoles(
       where: {
         organisationId,
         ...(!includeInactive && { isActive: true }),
-        ...(departmentId && { departmentId }),
+        ...(departmentId && { departmentId: await inDepartment(organisationId, departmentId) }),
         ...(status && { status: STATUS_VALUES[status] }),
         ...(search && { title: { contains: search, mode: 'insensitive' } }),
       },
