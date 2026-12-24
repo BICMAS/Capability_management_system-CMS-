@@ -5,7 +5,7 @@ import { FEATURE as TALENT_ASSESSMENT } from '../recruitment/common.js';
 import * as talent from '../talentAssessments/talentAssessments.service.js';
 import { authenticate, requireFeature, requirePermission } from '../../middleware/auth.js';
 import { AppError } from '../../utils/AppError.js';
-import { idParams, orgUnitsQuery, profileQuery, skillParams } from './ai.schemas.js';
+import { catalogueQuery, idParams, orgUnitsQuery, profileQuery, skillParams } from './ai.schemas.js';
 import { plansQuery } from '../developmentPlans/developmentPlans.schemas.js';
 import * as controller from './ai.controller.js';
 
@@ -65,6 +65,29 @@ aiRouter.get(
   requireFeature('ld_library'),
   validate({ params: idParams }),
   controller.developmentPlan,
+);
+
+// The learning library and employees' training (the L&D Library feature).
+// BE-040  GET /api/ai/v1/learning/catalogue?skill_id=&status=&updated_since=&limit=&cursor=
+aiRouter.get(
+  '/learning/catalogue',
+  requireFeature('ld_library'),
+  validate({ query: catalogueQuery }),
+  controller.catalogue,
+);
+// BE-041  GET /api/ai/v1/learning/catalogue/:id
+aiRouter.get(
+  '/learning/catalogue/:id',
+  requireFeature('ld_library'),
+  validate({ params: idParams }),
+  controller.catalogueItem,
+);
+// BE-042  GET /api/ai/v1/employees/:id/learning-records  -> { items, next_cursor }
+aiRouter.get(
+  '/employees/:id/learning-records',
+  requireFeature('ld_library'),
+  validate({ params: idParams }),
+  controller.learningRecords,
 );
 
 // BE-024  GET /api/ai/v1/roles/:id  (a job role)

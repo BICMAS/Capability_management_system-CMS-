@@ -13,6 +13,8 @@ vi.mock('../src/lib/prisma.js', () => {
       employeeCapability: model(),
       skill: model(),
       jobRoleSkill: model(),
+      learningResource: model(),
+      trainingItem: model(),
       $executeRaw: vi.fn(),
       $disconnect: vi.fn(),
     },
@@ -437,5 +439,176 @@ describe('GET /skills/:skillId (BE-022)', () => {
   it('needs a skillKey', async () => {
     const res = await get('/skills/customer-focus', as());
     expect(res.status).toBe(400);
+  });
+});
+
+describe('the learning library and training (BE-040 … BE-042)', () => {
+  const withLibrary = (options = {}) => as({ ...options, features: ['ld_library'] });
+  const RESOURCE = 'f0000000-0000-4000-8000-000000000001';
+  const NEXT = 'f0000000-0000-4000-8000-000000000002';
+  const resource = (overrides = {}) => ({
+    id: RESOURCE,
+    organisationId: ORG,
+    title: 'Incident command basics',
+    provider: 'Acme Academy',
+    type: 'course',
+    url: 'https://learn.example/ic',
+    description: '',
+    durationMinutes: 90,
+    skillKeys: ['name:incident response'],
+    skillNames: ['Incident Response'],
+    level: 3,
+    isActive: true,
+    updatedAt: WHEN,
+    ...overrides,
+  });
+
+  it('lists the library as catalogue items, filtered and in pages', async () => {
+    prisma.learningResource.findMany.mockResolvedValue([resource(), resource({ id: NEXT })]);
+    const res = await get(
+      '/learning/catalogue?status=active&limit=1&updated_since=2026-11-01T00:00:00Z' +
+        '&skill_id=name%3Aplanning%2C%20budgeting%2Cref%3ASCTY',
+      withLibrary(),
+    );
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      items: [
+        {
+          id: RESOURCE,
+          title: 'Incident command basics',
+          description: null,
+          kind: 'course',
+          provider: 'Acme Academy',
+          format: null,
+          duration_minutes: 90,
+          skill_ids: ['name:incident response'],
+          target_levels: [3],
+          tags: [],
+          status: 'active',
+          scenario_id: null,
+          updated_at: WHEN.toISOString(),
+        },
+      ],
+      next_cursor: RESOURCE,
+    });
+    const query = prisma.learningResource.findMany.mock.calls[0][0];
+    // A comma inside a skill name does not split it.
+    expect(query.where).toEqual({
+      organisationId: ORG,
+      isActive: true,
+      skillKeys: { hasSome: ['name:planning, budgeting', 'ref:SCTY'] },
+      updatedAt: { gte: new Date('2026-11-01T00:00:00Z') },
+    });
+    expect(query).toMatchObject({ orderBy: { id: 'asc' }, take: 2 });
+  });
+
+  it('continues from a cursor, and ends with next_cursor null', async () => {
+    prisma.learningResource.findMany.mockResolvedValue([resource({ id: NEXT, isActive: false })]);
+    const res = await get(`/learning/catalogue?cursor=${RESOURCE}`, withLibrary());
+    expect(res.body.next_cursor).toBeNull();
+    expect(res.body.items[0].status).toBe('retired');
+    expect(prisma.learningResource.findMany.mock.calls[0][0]).toMatchObject({
+      where: { organisationId: ORG, id: { gt: RESOURCE } },
+      take: 101,
+    });
+  });
+
+  it('needs the L&D Library feature', async () => {
+    const res = await get('/learning/catalogue', as());
+    expect(res.status).toBe(403);
+    expect(res.body.error.code).toBe('FEATURE_NOT_ENABLED');
+  });
+
+  it('rejects an unknown status', async () => {
+    expect((await get('/learning/catalogue?status=archived', withLibrary())).status).toBe(400);
+  });
+
+  it('returns one item from your organisation, or 404', async () => {
+    prisma.learningResource.findFirst.mockResolvedValueOnce(resource({ isActive: false }));
+    const res = await get(`/learning/catalogue/${RESOURCE}`, withLibrary());
+    expect(res.body).toMatchObject({ id: RESOURCE, status: 'retired' });
+    expect(prisma.learningResource.findFirst.mock.calls[0][0].where).toEqual({
+      id: RESOURCE,
+      organisationId: ORG,
+    });
+
+    prisma.learningResource.findFirst.mockResolvedValueOnce(null);
+    expect((await get(`/learning/catalogue/${NEXT}`, withLibrary())).status).toBe(404);
+  });
+
+  it("lists an employee's training as learning records", async () => {
+    employees({ caller: { id: ME }, found: dbEmployee({ managerId: ME }) });
+    const started = new Date('2026-12-02T09:00:00Z');
+    prisma.trainingItem.findMany.mockResolvedValue([
+      {
+        id: 't1',
+        resourceId: RESOURCE,
+        title: 'Incident command workshop',
+        skillKey: null,
+        status: 'in_progress',
+        dueDate: new Date('2027-01-15T00:00:00Z'),
+        startedAt: started,
+        completedAt: null,
+        resource: { type: 'workshop', provider: 'Acme Academy', skillKeys: ['name:incident response'] },
+      },
+      {
+        id: 't2',
+        resourceId: null,
+        title: 'Shadow the on-call lead',
+        skillKey: 'name:incident response',
+        status: 'cancelled',
+        dueDate: null,
+        startedAt: null,
+        completedAt: null,
+        resource: null,
+      },
+    ]);
+    const res = await get(`/employees/${OTHER}/learning-records`, withLibrary());
+    expect(res.body).toEqual({
+      items: [
+        {
+          id: 't1',
+          record_type: 'workshop',
+          source: 'catalogue',
+          catalogue_item_id: RESOURCE,
+          title: 'Incident command workshop',
+          provider: 'Acme Academy',
+          skill_ids: ['name:incident response'],
+          status: 'in_progress',
+          progress_pct: null,
+          started_at: started.toISOString(),
+          completed_at: null,
+          expires_at: null,
+          due_date: '2027-01-15',
+        },
+        {
+          id: 't2',
+          record_type: 'external',
+          source: 'external',
+          catalogue_item_id: null,
+          title: 'Shadow the on-call lead',
+          provider: null,
+          skill_ids: ['name:incident response'],
+          status: 'withdrawn',
+          progress_pct: null,
+          started_at: null,
+          completed_at: null,
+          expires_at: null,
+          due_date: null,
+        },
+      ],
+      next_cursor: null,
+    });
+    expect(prisma.trainingItem.findMany.mock.calls[0][0].where).toEqual({
+      employeeId: OTHER,
+      organisationId: ORG,
+    });
+  });
+
+  it("hides colleagues' training", async () => {
+    employees({ caller: { id: ME }, found: dbEmployee({ managerId: OTHER }) });
+    const res = await get(`/employees/${OTHER}/learning-records`, withLibrary());
+    expect(res.status).toBe(404);
+    expect(prisma.trainingItem.findMany).not.toHaveBeenCalled();
   });
 });

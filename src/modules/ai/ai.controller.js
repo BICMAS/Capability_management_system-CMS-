@@ -40,3 +40,15 @@ export async function developmentPlans(req, res) {
 export async function developmentPlan(req, res) {
   res.json(await aiService.getDevelopmentPlan(req.auth, req.validated.params.id));
 }
+
+export async function catalogue(req, res) {
+  res.json(await aiService.getCatalogue(req.auth, req.validated.query));
+}
+
+export async function catalogueItem(req, res) {
+  res.json(await aiService.getCatalogueItem(req.auth, req.validated.params.id));
+}
+
+export async function learningRecords(req, res) {
+  res.json(await aiService.getLearningRecords(req.auth, req.validated.params.id));
+}

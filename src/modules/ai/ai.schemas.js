@@ -17,3 +17,12 @@ export const skillParams = z.object({
     .max(300)
     .regex(/^(ref|name):\s*\S/i, { error: 'Skill id must be "ref:<code>" or "name:<name>"' }),
 });
+
+/** BE-040. skill_id is a comma-separated list of skillKeys. */
+export const catalogueQuery = z.object({
+  skill_id: z.string().trim().max(4000).optional(),
+  status: z.enum(['active', 'retired'], { error: 'status must be active or retired' }).optional(),
+  updated_since: z.iso.datetime({ offset: true }).optional(),
+  limit: z.coerce.number().int().min(1).max(200).default(100),
+  cursor: z.uuid({ error: 'Invalid cursor' }).optional(),
+});

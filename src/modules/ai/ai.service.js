@@ -6,8 +6,10 @@ import {
   profileVersion,
   toDepartmentUnit,
   toCapability,
+  toCatalogueItem,
   toDirectReport,
   toEmployee,
+  toLearningRecord,
   toOrganisationUnit,
   toRole,
   toRoleProfile,
@@ -21,7 +23,8 @@ import { planById, plansOf } from '../developmentPlans/developmentPlans.service.
  * is limited to req.auth.organisationId and to what that person may see:
  *   - their own employee record, and their direct reports;
  *   - their own job role, and their direct reports' job roles;
- *   - anyone's record with users.view, and any job role with structure.view.
+ *   - anyone's record with users.view, and any job role with structure.view;
+ *   - the organisation's learning library (everyone, as in the app).
  * Records they may not see answer 404, so ids cannot be probed.
  */
 
@@ -253,4 +256,60 @@ export async function getDevelopmentPlan(auth, id) {
     throw AppError.notFound('Development plan not found');
   }
   return plan;
+}
+
+/**
+ * Skill ids from ?skill_id=, joined with commas by the AI service. A skill name may hold a comma
+ * itself, so only a comma before the next "ref:" or "name:" separates two ids.
+ */
+function skillIdsOf(text) {
+  return text
+    .split(/,(?=\s*(?:ref|name):)/i)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/**
+ * BE-040: the organisation's learning library, everyone in it may read it (as at
+ * GET /learning/resources). Optional filters: skill (any of), active or retired, changed since.
+ * Pages are ordered by id; next_cursor is the last id when there is more.
+ */
+export async function getCatalogue(auth, query) {
+  const skillIds = query.skill_id ? skillIdsOf(query.skill_id) : [];
+  const rows = await prisma.learningResource.findMany({
+    where: {
+      organisationId: auth.organisationId,
+      ...(query.status && { isActive: query.status === 'active' }),
+      ...(skillIds.length && { skillKeys: { hasSome: skillIds } }),
+      ...(query.updated_since && { updatedAt: { gte: new Date(query.updated_since) } }),
+      ...(query.cursor && { id: { gt: query.cursor } }),
+    },
+    orderBy: { id: 'asc' },
+    take: query.limit + 1,
+  });
+  const page = rows.slice(0, query.limit);
+  return {
+    items: page.map(toCatalogueItem),
+    next_cursor: rows.length > query.limit ? page.at(-1).id : null,
+  };
+}
+
+/** BE-041: one library resource, retired ones included, so the AI can tell a draft it is retired. */
+export async function getCatalogueItem(auth, id) {
+  const resource = await prisma.learningResource.findFirst({
+    where: { id, organisationId: auth.organisationId },
+  });
+  if (!resource) throw AppError.notFound('Learning resource not found');
+  return toCatalogueItem(resource);
+}
+
+/** BE-042: an employee's training, newest first, for someone who may see the employee. */
+export async function getLearningRecords(auth, employeeId) {
+  await visibleEmployee(auth, employeeId, { id: true });
+  const training = await prisma.trainingItem.findMany({
+    where: { employeeId, organisationId: auth.organisationId },
+    include: { resource: { select: { type: true, provider: true, skillKeys: true } } },
+    orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+  });
+  return { items: training.map(toLearningRecord), next_cursor: null };
 }
