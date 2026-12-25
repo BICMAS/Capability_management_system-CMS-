@@ -26,3 +26,33 @@ export const catalogueQuery = z.object({
   limit: z.coerce.number().int().min(1).max(200).default(100),
   cursor: z.uuid({ error: 'Invalid cursor' }).optional(),
 });
+
+const since = z.iso.datetime({ offset: true }).optional();
+const page = {
+  limit: z.coerce.number().int().min(1).max(200).default(100),
+  cursor: z.uuid({ error: 'Invalid cursor' }).optional(),
+};
+
+/** BE-021, BE-026. Library skills are published (active) or archived; none are drafts. */
+export const skillsQuery = z.object({
+  status: z
+    .enum(['draft', 'awaiting_review', 'published', 'archived'], {
+      error: 'status must be draft, awaiting_review, published or archived',
+    })
+    .optional(),
+  q: z.string().trim().max(200).optional(),
+  category: z.string().trim().max(60).optional(),
+  updated_since: since,
+  ...page,
+});
+
+/** BE-025. The AI service's names for job role statuses. */
+export const rolesQuery = z.object({
+  status: z
+    .enum(['draft', 'awaiting_review', 'changes_requested', 'approved', 'published'], {
+      error: 'status must be draft, awaiting_review, changes_requested, approved or published',
+    })
+    .optional(),
+  updated_since: since,
+  ...page,
+});

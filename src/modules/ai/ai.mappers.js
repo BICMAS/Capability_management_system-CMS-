@@ -207,3 +207,82 @@ export function toLearningRecord(training) {
     due_date: training.dueDate ? training.dueDate.toISOString().slice(0, 10) : null,
   };
 }
+
+/** BE-020: one level of the organisation's level framework. */
+export function toFrameworkLevel(level) {
+  return { level: level.level, label: level.label, description: level.description || null };
+}
+
+/** A level the AI service accepts (1-10); 0, "no capability yet", has no level there. */
+const levelOf = (n) => (Number.isInteger(n) && n >= 1 && n <= 10 ? n : null);
+
+/**
+ * BE-031: one skill in one assessment. `seesDecisions` is false for the employee before results
+ * are released, as in the app. final_level and completed_at are set once results are released.
+ */
+export function toAssessmentHistory(assessment, item, seesDecisions) {
+  const decided = seesDecisions ? levelOf(item.current?.level) : null;
+  return {
+    cycle_id: assessment.cycleId,
+    skill_id: item.skillKey,
+    skill_name: item.name,
+    self_rating: levelOf(item.selfLevel),
+    manager_rating: decided,
+    final_level: assessment.releasedAt ? decided : null,
+    completed_at: assessment.releasedAt?.toISOString() ?? null,
+  };
+}
+
+const day = (date) => date.toISOString().slice(0, 10);
+
+function goalStatus(goal, today) {
+  if (goal.status === 'completed') return 'achieved';
+  if (goal.dueDate && day(goal.dueDate) < today) return 'at_risk';
+  return goal.progress > 0 ? 'on_track' : 'not_started';
+}
+
+/**
+ * BE-032, from the employee's goals. BCMS keeps no performance ratings, so there are none to
+ * send or withhold; goal descriptions and progress notes (free text) are never sent.
+ */
+export function toPerformanceSummary(employeeId, goals, now) {
+  const today = day(now);
+  return {
+    employee_id: employeeId,
+    period: 'current',
+    visibility: 'summary',
+    goals: goals.map((goal) => ({ title: goal.title, status: goalStatus(goal, today), rating: null })),
+    overall_rating: null,
+    withheld_fields: [],
+    as_of: now.toISOString(),
+  };
+}
+
+const DECISION = { VERIFIED: 'verified', MORE_EVIDENCE: 'more_evidence', NOT_VERIFIED: 'not_verified' };
+
+const toFile = (file) => ({ id: file.id, name: file.fileName, mime: file.mimeType, size: file.sizeBytes });
+
+/**
+ * BE-070. A piece of evidence may back several skills and hold several files: skill_id and file are
+ * the first of each, skill_ids and files all of them. status is the reviewer's decision on the first
+ * skill; the employee sees only "more evidence" before results are released, as in the app.
+ */
+export function toEvidence(evidence, seesDecisions) {
+  const items = evidence.skills.map((s) => s.item);
+  const decision = items[0]?.current?.decision;
+  const shown = seesDecisions || decision === 'MORE_EVIDENCE' ? DECISION[decision] : undefined;
+  return {
+    id: evidence.id,
+    employee_id: evidence.assessment.employeeId,
+    assessment_id: evidence.assessmentId,
+    skill_id: items[0]?.skillKey ?? null,
+    skill_ids: items.map((i) => i.skillKey),
+    title: evidence.title,
+    kind: evidence.kind.toLowerCase(),
+    note: evidence.notes || null,
+    file: evidence.files[0] ? toFile(evidence.files[0]) : null,
+    files: evidence.files.map(toFile),
+    status: shown ?? 'awaiting_review',
+    submitted_at: evidence.createdAt.toISOString(),
+  };
+}

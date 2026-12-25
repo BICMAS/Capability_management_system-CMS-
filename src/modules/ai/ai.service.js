@@ -1,16 +1,21 @@
 import { frameworkOf } from '../../lib/levels.js';
 import { prisma } from '../../lib/prisma.js';
 import { AppError } from '../../utils/AppError.js';
+import { skillKeyOf } from '../../lib/skillKey.js';
 import {
   isAgreed,
   profileVersion,
+  toAssessmentHistory,
   toDepartmentUnit,
   toCapability,
   toCatalogueItem,
   toDirectReport,
   toEmployee,
+  toEvidence,
+  toFrameworkLevel,
   toLearningRecord,
   toOrganisationUnit,
+  toPerformanceSummary,
   toRole,
   toRoleProfile,
   toSkill,
@@ -147,21 +152,23 @@ async function assertMaySeeJobRole(auth, jobRoleId) {
   if (!report) throw AppError.notFound('Job role not found');
 }
 
+const roleSelect = {
+  id: true,
+  title: true,
+  overview: true,
+  status: true,
+  jobDescription: true,
+  profileGeneratedAt: true,
+  updatedAt: true,
+  department: { select: { id: true, name: true } },
+  _count: { select: { employees: { where: { removedAt: null } } } },
+};
+
 export async function getRole(auth, id) {
   await assertMaySeeJobRole(auth, id);
   const jobRole = await prisma.jobRole.findFirst({
     where: { id, organisationId: auth.organisationId },
-    select: {
-      id: true,
-      title: true,
-      overview: true,
-      status: true,
-      jobDescription: true,
-      profileGeneratedAt: true,
-      updatedAt: true,
-      department: { select: { id: true, name: true } },
-      _count: { select: { employees: { where: { removedAt: null } } } },
-    },
+    select: roleSelect,
   });
   if (!jobRole) throw AppError.notFound('Job role not found');
   return toRole(jobRole);
@@ -312,4 +319,223 @@ export async function getLearningRecords(auth, employeeId) {
     orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
   });
   return { items: training.map(toLearningRecord), next_cursor: null };
+}
+
+/** Pages ordered by id: take one more than asked for, and next_cursor is the last id when there is more. */
+function paged(rows, limit, map) {
+  const page = rows.slice(0, limit);
+  return { items: page.map(map), next_cursor: rows.length > limit ? page.at(-1).id : null };
+}
+
+async function frameworkOfOrganisation(organisationId) {
+  const organisation = await prisma.organisation.findUnique({
+    where: { id: organisationId },
+    select: { levelFramework: true, updatedAt: true },
+  });
+  return { framework: frameworkOf(organisation?.levelFramework), updatedAt: organisation?.updatedAt };
+}
+
+/** BE-020: the organisation's level framework (its own wording, or the SFIA defaults). Anyone may read it. */
+export async function getFrameworkLevels(auth) {
+  const { framework } = await frameworkOfOrganisation(auth.organisationId);
+  return { items: framework.map(toFrameworkLevel), next_cursor: null };
+}
+
+/**
+ * BE-021, BE-026: the skills library, in the same shape as BE-022. Anyone in the organisation may
+ * read it. Library skills are published (active) or archived, never drafts. A skill's levels come
+ * from the level framework, so when the organisation changed since updated_since, every skill did.
+ */
+export async function getSkills(auth, query) {
+  const organisationId = auth.organisationId;
+  if (query.status === 'draft' || query.status === 'awaiting_review') return { items: [], next_cursor: null };
+  const { framework, updatedAt } = await frameworkOfOrganisation(organisationId);
+  const since = query.updated_since ? new Date(query.updated_since) : null;
+  const rows = await prisma.skill.findMany({
+    where: {
+      organisationId,
+      ...(query.status && { isActive: query.status === 'published' }),
+      ...(query.category && { category: { equals: query.category, mode: 'insensitive' } }),
+      ...(query.q && {
+        OR: [
+          { name: { contains: query.q, mode: 'insensitive' } },
+          { description: { contains: query.q, mode: 'insensitive' } },
+        ],
+      }),
+      ...(since && !(updatedAt >= since) && { updatedAt: { gte: since } }),
+      ...(query.cursor && { id: { gt: query.cursor } }),
+    },
+    select: {
+      id: true,
+      name: true,
+      ref: true,
+      category: true,
+      description: true,
+      isActive: true,
+      updatedAt: true,
+    },
+    orderBy: { id: 'asc' },
+    take: query.limit + 1,
+  });
+  return paged(rows, query.limit, (skill) =>
+    toSkill(
+      skillKeyOf({ skillRef: skill.ref, name: skill.name }),
+      skill,
+      framework,
+      updatedAt ?? skill.updatedAt,
+    ),
+  );
+}
+
+const ROLE_STATUSES = {
+  draft: ['NOT_PROFILED', 'DRAFT'],
+  awaiting_review: ['AWAITING_REVIEW'],
+  changes_requested: ['CHANGES_REQUESTED'],
+  approved: ['APPROVED'],
+  published: ['PUBLISHED'],
+};
+
+/**
+ * BE-025: job roles. With structure.view, every one in the organisation; otherwise the caller's own
+ * job role and their direct reports' (as GET /roles/:id).
+ */
+export async function getRoles(auth, query) {
+  let ids;
+  if (!can(auth, 'structure.view')) {
+    const caller = await callerEmployee(auth);
+    if (!caller) return { items: [], next_cursor: null };
+    const reports = await prisma.employee.findMany({
+      where: { managerId: caller.id, organisationId: auth.organisationId, removedAt: null },
+      select: { jobRoleId: true },
+    });
+    ids = [caller.jobRoleId, ...reports.map((r) => r.jobRoleId)].filter(Boolean);
+  }
+  const rows = await prisma.jobRole.findMany({
+    where: {
+      organisationId: auth.organisationId,
+      ...((ids || query.cursor) && {
+        id: { ...(ids && { in: ids }), ...(query.cursor && { gt: query.cursor }) },
+      }),
+      ...(query.status && { status: { in: ROLE_STATUSES[query.status] } }),
+      ...(query.updated_since && { updatedAt: { gte: new Date(query.updated_since) } }),
+    },
+    select: roleSelect,
+    orderBy: { id: 'asc' },
+    take: query.limit + 1,
+  });
+  return paged(rows, query.limit, toRole);
+}
+
+const canSeeAllAssessments = (auth) => can(auth, 'assessments.view') || can(auth, 'assessments.manage');
+
+/** Who may see an assessment, as in the app: the employee, their reviewers, or assessments.view/manage. */
+const assessmentAccessSelect = {
+  employeeId: true,
+  reviewerUserId: true,
+  releasedAt: true,
+  employee: { select: { userId: true } },
+  items: { select: { disagreementReviewerId: true } },
+};
+
+/** null when the caller may not see the assessment; otherwise whether they see reviewers' decisions. */
+function assessmentAccess(auth, assessment) {
+  const isEmployee = Boolean(assessment.employee.userId) && assessment.employee.userId === auth.userId;
+  const isReviewer =
+    assessment.reviewerUserId === auth.userId ||
+    assessment.items.some((i) => i.disagreementReviewerId === auth.userId);
+  const all = canSeeAllAssessments(auth);
+  if (!isEmployee && !isReviewer && !all) return null;
+  // Until results are released, the employee sees only "more evidence" requests.
+  return { seesDecisions: Boolean(assessment.releasedAt) || isReviewer || all };
+}
+
+/**
+ * BE-031: an employee's assessments, one row per skill, newest cycle first. Scheduled cycles have no
+ * assessments yet. Only assessments the caller may see are included.
+ */
+export async function getAssessmentHistory(auth, employeeId) {
+  const assessments = await prisma.assessment.findMany({
+    where: { employeeId, organisationId: auth.organisationId },
+    select: {
+      cycleId: true,
+      reviewerUserId: true,
+      releasedAt: true,
+      employee: { select: { userId: true } },
+      items: {
+        select: {
+          skillKey: true,
+          name: true,
+          selfLevel: true,
+          disagreementReviewerId: true,
+          current: { select: { level: true } },
+        },
+        orderBy: { sortOrder: 'asc' },
+      },
+    },
+    orderBy: [{ cycle: { year: 'desc' } }, { cycle: { number: 'desc' } }, { createdAt: 'desc' }],
+  });
+  const visible = assessments
+    .map((assessment) => ({ assessment, access: assessmentAccess(auth, assessment) }))
+    .filter((v) => v.access);
+  // Nothing to show: 404 unless the caller may see the employee (so ids cannot be probed).
+  if (!visible.length && !canSeeAllAssessments(auth)) await visibleEmployee(auth, employeeId, { id: true });
+  return {
+    items: visible.flatMap(({ assessment, access }) =>
+      assessment.items.map((item) => toAssessmentHistory(assessment, item, access.seesDecisions)),
+    ),
+    next_cursor: null,
+  };
+}
+
+/** BE-032: the employee's current and completed goals, to someone who may see the employee. */
+export async function getPerformanceSummary(auth, employeeId) {
+  await visibleEmployee(auth, employeeId, { id: true });
+  const goals = await prisma.goal.findMany({
+    where: { employeeId, organisationId: auth.organisationId, status: { in: ['active', 'completed'] } },
+    select: { title: true, status: true, progress: true, dueDate: true },
+    orderBy: [{ dueDate: { sort: 'asc', nulls: 'last' } }, { createdAt: 'asc' }],
+  });
+  return toPerformanceSummary(employeeId, goals, new Date());
+}
+
+/** BE-070: a piece of assessment evidence, to someone who may see its assessment (others: 404). */
+export async function getEvidence(auth, id) {
+  const evidence = await prisma.evidence.findFirst({
+    where: { id, assessment: { organisationId: auth.organisationId } },
+    select: {
+      id: true,
+      assessmentId: true,
+      title: true,
+      kind: true,
+      notes: true,
+      createdAt: true,
+      assessment: { select: assessmentAccessSelect },
+      skills: {
+        select: { item: { select: { skillKey: true, current: { select: { decision: true } } } } },
+        orderBy: { item: { sortOrder: 'asc' } },
+      },
+      files: {
+        select: { id: true, fileName: true, mimeType: true, sizeBytes: true },
+        orderBy: { createdAt: 'asc' },
+      },
+    },
+  });
+  const access = evidence && assessmentAccess(auth, evidence.assessment);
+  if (!access) throw AppError.notFound('Evidence not found');
+  return toEvidence(evidence, access.seesDecisions);
+}
+
+/** BE-071: an evidence file's content, to someone who may see its assessment (others: 404). */
+export async function getEvidenceFile(auth, id) {
+  const file = await prisma.evidenceFile.findFirst({
+    where: { id, evidence: { assessment: { organisationId: auth.organisationId } } },
+    select: {
+      fileName: true,
+      mimeType: true,
+      data: true,
+      evidence: { select: { assessment: { select: assessmentAccessSelect } } },
+    },
+  });
+  if (!file || !assessmentAccess(auth, file.evidence.assessment)) throw AppError.notFound('File not found');
+  return file;
 }

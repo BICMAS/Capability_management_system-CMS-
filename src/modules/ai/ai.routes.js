@@ -5,7 +5,15 @@ import { FEATURE as TALENT_ASSESSMENT } from '../recruitment/common.js';
 import * as talent from '../talentAssessments/talentAssessments.service.js';
 import { authenticate, requireFeature, requirePermission } from '../../middleware/auth.js';
 import { AppError } from '../../utils/AppError.js';
-import { catalogueQuery, idParams, orgUnitsQuery, profileQuery, skillParams } from './ai.schemas.js';
+import {
+  catalogueQuery,
+  idParams,
+  orgUnitsQuery,
+  profileQuery,
+  rolesQuery,
+  skillParams,
+  skillsQuery,
+} from './ai.schemas.js';
 import { plansQuery } from '../developmentPlans/developmentPlans.schemas.js';
 import * as controller from './ai.controller.js';
 
@@ -38,6 +46,37 @@ aiRouter.get(
   controller.employeeCapabilities,
 );
 
+// BE-031  GET /api/ai/v1/employees/:id/assessment-history  -> { items, next_cursor }, one row per skill
+aiRouter.get(
+  '/employees/:id/assessment-history',
+  requireFeature('assessments'),
+  validate({ params: idParams }),
+  controller.assessmentHistory,
+);
+
+// BE-032  GET /api/ai/v1/employees/:id/performance-summary  (from the employee's goals)
+aiRouter.get(
+  '/employees/:id/performance-summary',
+  validate({ params: idParams }),
+  controller.performanceSummary,
+);
+
+// BE-070  GET /api/ai/v1/evidence/:id  (capability assessment evidence)
+aiRouter.get(
+  '/evidence/:id',
+  requireFeature('assessments'),
+  validate({ params: idParams }),
+  controller.evidence,
+);
+
+// BE-071  GET /api/ai/v1/files/:id/content  (an evidence file, streamed)
+aiRouter.get(
+  '/files/:id/content',
+  requireFeature('assessments'),
+  validate({ params: idParams }),
+  controller.fileContent,
+);
+
 // BE-011  GET /api/ai/v1/managers/:id/direct-reports  (:id is the manager's employee id)
 aiRouter.get('/managers/:id/direct-reports', validate({ params: idParams }), controller.directReports);
 
@@ -48,6 +87,12 @@ aiRouter.get(
   validate({ query: orgUnitsQuery }),
   controller.orgUnits,
 );
+
+// BE-020  GET /api/ai/v1/framework/levels  -> { items, next_cursor }  (the organisation's level framework)
+aiRouter.get('/framework/levels', controller.frameworkLevels);
+
+// BE-021, BE-026  GET /api/ai/v1/skills?status=&q=&category=&updated_since=&limit=&cursor=  (the skills library)
+aiRouter.get('/skills', validate({ query: skillsQuery }), controller.skills);
 
 // BE-022  GET /api/ai/v1/skills/:skillId  (a skillKey, URL-encoded: ref%3Ascty, name%3Acustomer%20focus)
 aiRouter.get('/skills/:skillId', validate({ params: skillParams }), controller.skill);
@@ -89,6 +134,9 @@ aiRouter.get(
   validate({ params: idParams }),
   controller.learningRecords,
 );
+
+// BE-025  GET /api/ai/v1/roles?status=&updated_since=&limit=&cursor=  (job roles the caller may see)
+aiRouter.get('/roles', validate({ query: rolesQuery }), controller.roles);
 
 // BE-024  GET /api/ai/v1/roles/:id  (a job role)
 aiRouter.get('/roles/:id', validate({ params: idParams }), controller.role);
