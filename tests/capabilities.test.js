@@ -14,6 +14,9 @@ vi.mock('../src/lib/prisma.js', () => {
       employee: model(),
       jobRoleSkill: model(),
       employeeCapability: model(),
+      assessment: model(),
+      developmentPlan: model(),
+      trainingItem: model(),
       $transaction: vi.fn(),
       $executeRaw: vi.fn(),
       $disconnect: vi.fn(),
@@ -122,6 +125,9 @@ beforeEach(() => {
   vi.resetAllMocks();
   prisma.$executeRaw.mockResolvedValue(1);
   prisma.$transaction.mockResolvedValue([]);
+  prisma.assessment.findMany.mockResolvedValue([]);
+  prisma.developmentPlan.findMany.mockResolvedValue([]);
+  prisma.trainingItem.findMany.mockResolvedValue([]);
 });
 
 describe('skill keys and gap priority', () => {
@@ -154,13 +160,14 @@ describe('GET /api/v1/manager/team/overview', () => {
       teamSize: 3,
       averageCapabilityScore: { percent: 89, employeesWithResults: 2 },
       pendingVerification: 1,
-      skillsImproved: { value: null, available: false },
+      // Nobody has two released assessments to compare.
+      skillsImproved: { value: null, employeesCompared: 0, items: [], available: true },
     });
     expect(body.actions.map((a) => [a.key, a.pending, a.available])).toEqual(
       [
         ['complete_assessments', 2], // Elena (Cloud Infrastructure) and Priya have unassessed skills
         ['verify_capabilities', 1],
-        ['review_development_plans', null],
+        ['review_development_plans', null], // no ld_library feature
         ['follow_up_learning', null],
       ].map(([key, pending]) => [key, pending, pending !== null]),
     );
@@ -202,6 +209,119 @@ describe('GET /api/v1/manager/team/overview', () => {
     });
   });
 
+  it("counts skills whose verified level rose since each report's previous released assessment", async () => {
+    mockTeam();
+    const item = (name, decision, level) => ({
+      skillKey: skillKeyOf({ name }),
+      name,
+      current: decision ? { decision, level } : null,
+    });
+    prisma.assessment.findMany.mockResolvedValue([
+      // newest first
+      {
+        employeeId: MARCUS,
+        releasedAt: new Date('2026-12-01'),
+        items: [
+          item('Microservices Design', 'VERIFIED', 3), // 2 -> 3: improved
+          item('Incident Response', 'VERIFIED', 4), // 4 -> 4
+          item('Cloud Infrastructure Design', 'VERIFIED', 3), // new in this cycle
+        ],
+      },
+      {
+        employeeId: ELENA,
+        releasedAt: new Date('2026-11-01'),
+        items: [item('Incident Response', 'VERIFIED', 3)],
+      },
+      {
+        employeeId: MARCUS,
+        releasedAt: new Date('2026-06-01'),
+        items: [item('Microservices Design', 'VERIFIED', 2), item('Incident Response', 'VERIFIED', 4)],
+      },
+      {
+        employeeId: MARCUS,
+        releasedAt: new Date('2026-01-01'),
+        items: [item('Microservices Design', 'VERIFIED', 1)],
+      },
+    ]);
+    const res = await request(app).get('/api/v1/manager/team/overview').set(as());
+    expect(res.body.cards.skillsImproved).toEqual({
+      value: 1,
+      employeesCompared: 1, // Elena has only one released assessment
+      items: [
+        {
+          employeeId: MARCUS,
+          fullName: 'Marcus Chen',
+          skillKey: 'name:microservices design',
+          name: 'Microservices Design',
+          from: 2,
+          to: 3,
+        },
+      ],
+      available: true,
+    });
+    expect(prisma.assessment.findMany.mock.calls[0][0].where).toEqual({
+      organisationId: ORG,
+      employeeId: { in: [ELENA, MARCUS, PRIYA] },
+      releasedAt: { not: null },
+    });
+  });
+
+  it('does not count a skill the reviewer did not verify', async () => {
+    mockTeam();
+    const item = (decision, level) => ({ skillKey: 'name:x', name: 'X', current: { decision, level } });
+    prisma.assessment.findMany.mockResolvedValue([
+      { employeeId: MARCUS, releasedAt: new Date('2026-12-01'), items: [item('NOT_VERIFIED', 5)] },
+      { employeeId: MARCUS, releasedAt: new Date('2026-06-01'), items: [item('VERIFIED', 2)] },
+    ]);
+    const res = await request(app).get('/api/v1/manager/team/overview').set(as());
+    expect(res.body.cards.skillsImproved).toMatchObject({ value: 0, employeesCompared: 1, items: [] });
+  });
+
+  it('counts development plans needing attention and overdue learning (L&D Library)', async () => {
+    mockTeam();
+    prisma.developmentPlan.findMany.mockResolvedValue([
+      { employeeId: MARCUS, endDate: new Date('2099-01-01'), goals: [{ id: 'g1' }] }, // a goal overdue
+      { employeeId: ELENA, endDate: new Date('2020-01-01'), goals: [] }, // past its end date
+      { employeeId: PRIYA, endDate: null, goals: [] }, // on track
+    ]);
+    prisma.trainingItem.findMany.mockResolvedValue([{ employeeId: MARCUS }, { employeeId: MARCUS }]);
+    const res = await request(app)
+      .get('/api/v1/manager/team/overview')
+      .set(as({ features: ['assessments', 'ld_library'] }));
+
+    const actions = Object.fromEntries(res.body.actions.map((a) => [a.key, a]));
+    expect(actions.review_development_plans).toEqual({
+      key: 'review_development_plans',
+      label: 'Review development plans',
+      pending: 2,
+      available: true,
+      employeeIds: [MARCUS, ELENA],
+    });
+    expect(actions.follow_up_learning).toEqual({
+      key: 'follow_up_learning',
+      label: 'Follow up on learning',
+      pending: 2,
+      available: true,
+      employeeIds: [MARCUS],
+    });
+    const team = { in: [ELENA, MARCUS, PRIYA] };
+    expect(prisma.developmentPlan.findMany.mock.calls[0][0].where).toEqual({
+      organisationId: ORG,
+      employeeId: team,
+      status: 'active',
+    });
+    expect(prisma.developmentPlan.findMany.mock.calls[0][0].select.goals.where).toEqual({
+      status: 'active',
+      dueDate: { lt: expect.any(Date) },
+    });
+    expect(prisma.trainingItem.findMany.mock.calls[0][0].where).toEqual({
+      organisationId: ORG,
+      employeeId: team,
+      status: { in: ['assigned', 'in_progress'] },
+      dueDate: { lt: expect.any(Date) },
+    });
+  });
+
   it('measures only approved skills of approved or published profiles', async () => {
     mockTeam();
     await request(app).get('/api/v1/manager/team/overview').set(as());
@@ -227,6 +347,8 @@ describe('GET /api/v1/manager/team/overview', () => {
     expect(res.body.cards.teamSize).toBe(0);
     expect(res.body.cards.averageCapabilityScore).toEqual({ percent: null, employeesWithResults: 0 });
     expect(res.body.skillGaps.items).toEqual([]);
+    expect(res.body.cards.skillsImproved.value).toBeNull();
+    expect(prisma.assessment.findMany).not.toHaveBeenCalled();
   });
 
   it('404s when the account has no employee record', async () => {
