@@ -15,6 +15,10 @@ vi.mock('../src/lib/prisma.js', () => {
       jobRoleSkill: model(),
       learningResource: model(),
       trainingItem: model(),
+      assessment: model(),
+      evidence: model(),
+      evidenceFile: model(),
+      goal: model(),
       $executeRaw: vi.fn(),
       $disconnect: vi.fn(),
     },
@@ -610,5 +614,382 @@ describe('the learning library and training (BE-040 … BE-042)', () => {
     const res = await get(`/employees/${OTHER}/learning-records`, withLibrary());
     expect(res.status).toBe(404);
     expect(prisma.trainingItem.findMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('GET /framework/levels (BE-020)', () => {
+  it("gives the organisation's seven levels, its own wording first", async () => {
+    prisma.organisation.findUnique.mockResolvedValue({
+      levelFramework: [{ level: 2, label: 'Helps', description: '' }],
+      updatedAt: WHEN,
+    });
+    const res = await get('/framework/levels', as());
+    expect(res.status).toBe(200);
+    expect(res.body.next_cursor).toBeNull();
+    expect(res.body.items).toHaveLength(7);
+    expect(res.body.items[0]).toEqual({
+      level: 1,
+      label: 'Follow',
+      description: 'Works under close direction on routine tasks',
+    });
+    expect(res.body.items[1]).toEqual({ level: 2, label: 'Helps', description: null });
+  });
+});
+
+describe('GET /skills (BE-021, BE-026)', () => {
+  const SKILL = 'a0000000-0000-4000-8000-000000000001';
+  const OLD = new Date('2026-11-01T00:00:00Z');
+  const librarySkill = (overrides = {}) => ({
+    id: SKILL,
+    name: 'Customer  Focus',
+    ref: null,
+    category: 'Behavioural',
+    description: 'Puts customers first',
+    isActive: true,
+    updatedAt: WHEN,
+    ...overrides,
+  });
+
+  it('searches the library and gives each skill as BE-022 does', async () => {
+    prisma.organisation.findUnique.mockResolvedValue({ levelFramework: null, updatedAt: OLD });
+    prisma.skill.findMany.mockResolvedValue([librarySkill(), librarySkill({ id: 'x', ref: 'SCTY' })]);
+    const res = await get('/skills?status=published&q=customer&category=behavioural&limit=1', as());
+
+    expect(res.status).toBe(200);
+    const query = prisma.skill.findMany.mock.calls[0][0];
+    expect(query.where).toEqual({
+      organisationId: ORG,
+      isActive: true,
+      category: { equals: 'behavioural', mode: 'insensitive' },
+      OR: [
+        { name: { contains: 'customer', mode: 'insensitive' } },
+        { description: { contains: 'customer', mode: 'insensitive' } },
+      ],
+    });
+    expect(query.take).toBe(2);
+    expect(res.body.next_cursor).toBe(SKILL);
+    expect(res.body.items).toHaveLength(1);
+    expect(res.body.items[0]).toMatchObject({
+      id: 'name:customer focus',
+      name: 'Customer  Focus',
+      category: 'behavioural',
+      status: 'published',
+      version: WHEN.toISOString(),
+    });
+    expect(res.body.items[0].levels).toHaveLength(7);
+  });
+
+  it('filters by date only when the level framework has not changed since', async () => {
+    prisma.organisation.findUnique.mockResolvedValue({ levelFramework: null, updatedAt: OLD });
+    prisma.skill.findMany.mockResolvedValue([]);
+    await get(`/skills?updated_since=${encodeURIComponent('2026-11-15T00:00:00Z')}&cursor=${SKILL}`, as());
+    expect(prisma.skill.findMany.mock.calls[0][0].where).toEqual({
+      organisationId: ORG,
+      updatedAt: { gte: new Date('2026-11-15T00:00:00Z') },
+      id: { gt: SKILL },
+    });
+
+    prisma.skill.findMany.mockClear();
+    await get(`/skills?updated_since=${encodeURIComponent('2026-10-15T00:00:00Z')}`, as());
+    expect(prisma.skill.findMany.mock.calls[0][0].where).toEqual({ organisationId: ORG });
+  });
+
+  it('has no drafts, and marks inactive skills archived', async () => {
+    expect((await get('/skills?status=draft', as())).body).toEqual({ items: [], next_cursor: null });
+    expect(prisma.skill.findMany).not.toHaveBeenCalled();
+
+    prisma.organisation.findUnique.mockResolvedValue({ levelFramework: null, updatedAt: OLD });
+    prisma.skill.findMany.mockResolvedValue([librarySkill({ isActive: false })]);
+    const res = await get('/skills?status=archived', as());
+    expect(prisma.skill.findMany.mock.calls[0][0].where.isActive).toBe(false);
+    expect(res.body.items[0].status).toBe('archived');
+  });
+
+  it('rejects an unknown status', async () => {
+    expect((await get('/skills?status=retired', as())).status).toBe(400);
+  });
+});
+
+describe('GET /roles (BE-025)', () => {
+  const jobRole = {
+    id: ROLE,
+    title: 'Analyst',
+    overview: 'Looks at numbers',
+    status: 'PUBLISHED',
+    jobDescription: 'Analyses data',
+    profileGeneratedAt: WHEN,
+    updatedAt: WHEN,
+    department: { id: DEPT, name: 'Finance' },
+    _count: { employees: 3 },
+  };
+
+  it('lists every job role with structure.view', async () => {
+    prisma.jobRole.findMany.mockResolvedValue([jobRole]);
+    const res = await get('/roles?status=draft', as({ permissions: ['structure.view'] }));
+    expect(res.status).toBe(200);
+    expect(prisma.jobRole.findMany.mock.calls[0][0].where).toEqual({
+      organisationId: ORG,
+      status: { in: ['NOT_PROFILED', 'DRAFT'] },
+    });
+    expect(res.body).toEqual({
+      items: [
+        {
+          id: ROLE,
+          title: 'Analyst',
+          department: { id: DEPT, name: 'Finance' },
+          status: 'published',
+          current_profile_version: WHEN.toISOString(),
+          overview: 'Looks at numbers',
+          job_description: {
+            text: 'Analyses data',
+            source: 'pasted',
+            file_id: null,
+            updated_at: WHEN.toISOString(),
+          },
+          employee_count: 3,
+          updated_at: WHEN.toISOString(),
+        },
+      ],
+      next_cursor: null,
+    });
+  });
+
+  it("otherwise lists only your own job role and your reports'", async () => {
+    const REPORT_ROLE = 'e0000000-0000-4000-8000-000000000002';
+    employees({ caller: { id: ME, jobRoleId: ROLE } });
+    prisma.employee.findMany.mockResolvedValue([{ jobRoleId: REPORT_ROLE }, { jobRoleId: null }]);
+    prisma.jobRole.findMany.mockResolvedValue([]);
+    await get(`/roles?cursor=${ROLE}`, as());
+    expect(prisma.jobRole.findMany.mock.calls[0][0].where).toEqual({
+      organisationId: ORG,
+      id: { in: [ROLE, REPORT_ROLE], gt: ROLE },
+    });
+  });
+
+  it('is empty when your account has no employee record', async () => {
+    employees({});
+    expect((await get('/roles', as())).body).toEqual({ items: [], next_cursor: null });
+    expect(prisma.jobRole.findMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('capability assessment history and evidence (BE-031, BE-070, BE-071)', () => {
+  const CYCLE = 'f0000000-0000-4000-8000-000000000001';
+  const EVIDENCE = 'f0000000-0000-4000-8000-000000000002';
+  const FILE = 'f0000000-0000-4000-8000-000000000003';
+  const REVIEWER = 'b0000000-0000-4000-8000-000000000009';
+  const withAssessments = (options = {}) => as({ ...options, features: ['assessments'] });
+  const assessment = (overrides = {}) => ({
+    cycleId: CYCLE,
+    employeeId: OTHER,
+    reviewerUserId: REVIEWER,
+    releasedAt: null,
+    employee: { userId: USER },
+    items: [
+      {
+        skillKey: 'name:incident response',
+        name: 'Incident Response',
+        selfLevel: 4,
+        disagreementReviewerId: null,
+        current: { level: 3 },
+      },
+      { skillKey: 'ref:scty', name: 'Security', selfLevel: 0, disagreementReviewerId: null, current: null },
+    ],
+    ...overrides,
+  });
+
+  it("gives the reviewer every skill's ratings, newest cycle first", async () => {
+    prisma.assessment.findMany.mockResolvedValue([
+      assessment({ employee: { userId: null }, reviewerUserId: USER }),
+    ]);
+    const res = await get(`/employees/${OTHER}/assessment-history`, withAssessments());
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      items: [
+        {
+          cycle_id: CYCLE,
+          skill_id: 'name:incident response',
+          skill_name: 'Incident Response',
+          self_rating: 4,
+          manager_rating: 3,
+          final_level: null, // not released yet
+          completed_at: null,
+        },
+        {
+          cycle_id: CYCLE,
+          skill_id: 'ref:scty',
+          skill_name: 'Security',
+          self_rating: null, // 0 is "no capability yet"
+          manager_rating: null,
+          final_level: null,
+          completed_at: null,
+        },
+      ],
+      next_cursor: null,
+    });
+    const query = prisma.assessment.findMany.mock.calls[0][0];
+    expect(query.where).toEqual({ employeeId: OTHER, organisationId: ORG });
+    expect(query.orderBy[0]).toEqual({ cycle: { year: 'desc' } });
+  });
+
+  it("hides the reviewer's level from the employee until results are released", async () => {
+    prisma.assessment.findMany.mockResolvedValue([assessment()]);
+    let res = await get(`/employees/${OTHER}/assessment-history`, withAssessments());
+    expect(res.body.items[0]).toMatchObject({ self_rating: 4, manager_rating: null, final_level: null });
+
+    prisma.assessment.findMany.mockResolvedValue([assessment({ releasedAt: WHEN })]);
+    res = await get(`/employees/${OTHER}/assessment-history`, withAssessments());
+    expect(res.body.items[0]).toMatchObject({
+      manager_rating: 3,
+      final_level: 3,
+      completed_at: WHEN.toISOString(),
+    });
+  });
+
+  it("leaves out assessments you may not see, and hides strangers' history", async () => {
+    prisma.assessment.findMany.mockResolvedValue([assessment({ employee: { userId: null } })]);
+    employees({ caller: { id: ME }, found: dbEmployee({ managerId: OTHER }) });
+    expect((await get(`/employees/${OTHER}/assessment-history`, withAssessments())).status).toBe(404);
+
+    employees({ caller: { id: ME }, found: dbEmployee({ managerId: ME }) });
+    const res = await get(`/employees/${OTHER}/assessment-history`, withAssessments());
+    expect(res.body).toEqual({ items: [], next_cursor: null });
+  });
+
+  it('needs the assessments feature', async () => {
+    const res = await get(
+      `/employees/${OTHER}/assessment-history`,
+      as({ permissions: ['assessments.view'] }),
+    );
+    expect(res.status).toBe(403);
+  });
+
+  const evidence = (overrides = {}) => ({
+    id: EVIDENCE,
+    assessmentId: 'f0000000-0000-4000-8000-000000000004',
+    title: 'Post-incident review',
+    kind: 'WORK',
+    notes: 'Led the review',
+    createdAt: WHEN,
+    assessment: assessment({ employee: { userId: null } }),
+    skills: [
+      { item: { skillKey: 'name:incident response', current: { decision: 'VERIFIED' } } },
+      { item: { skillKey: 'ref:scty', current: null } },
+    ],
+    files: [{ id: FILE, fileName: 'review.pdf', mimeType: 'application/pdf', sizeBytes: 2048 }],
+    ...overrides,
+  });
+
+  it('gives a piece of evidence with its skills, files and decision', async () => {
+    prisma.evidence.findFirst.mockResolvedValue(evidence());
+    const res = await get(`/evidence/${EVIDENCE}`, withAssessments({ permissions: ['assessments.view'] }));
+    expect(res.status).toBe(200);
+    const file = { id: FILE, name: 'review.pdf', mime: 'application/pdf', size: 2048 };
+    expect(res.body).toEqual({
+      id: EVIDENCE,
+      employee_id: OTHER,
+      assessment_id: 'f0000000-0000-4000-8000-000000000004',
+      skill_id: 'name:incident response',
+      skill_ids: ['name:incident response', 'ref:scty'],
+      title: 'Post-incident review',
+      kind: 'work',
+      note: 'Led the review',
+      file,
+      files: [file],
+      status: 'verified',
+      submitted_at: WHEN.toISOString(),
+    });
+    expect(prisma.evidence.findFirst.mock.calls[0][0].where).toEqual({
+      id: EVIDENCE,
+      assessment: { organisationId: ORG },
+    });
+  });
+
+  it('shows the employee only "more evidence" before release, and hides it from others', async () => {
+    prisma.evidence.findFirst.mockResolvedValue(evidence({ assessment: assessment() }));
+    expect((await get(`/evidence/${EVIDENCE}`, withAssessments())).body.status).toBe('awaiting_review');
+
+    prisma.evidence.findFirst.mockResolvedValue(
+      evidence({
+        assessment: assessment(),
+        skills: [{ item: { skillKey: 'ref:scty', current: { decision: 'MORE_EVIDENCE' } } }],
+      }),
+    );
+    expect((await get(`/evidence/${EVIDENCE}`, withAssessments())).body.status).toBe('more_evidence');
+
+    prisma.evidence.findFirst.mockResolvedValue(evidence());
+    expect((await get(`/evidence/${EVIDENCE}`, withAssessments())).status).toBe(404);
+  });
+
+  it('streams an evidence file to someone who may see it', async () => {
+    prisma.evidenceFile.findFirst.mockResolvedValue({
+      fileName: 'review.pdf',
+      mimeType: 'application/pdf',
+      data: Buffer.from('%PDF-1.7'),
+      evidence: { assessment: assessment() },
+    });
+    const res = await get(`/files/${FILE}/content`, withAssessments());
+    expect(res.status).toBe(200);
+    expect(res.headers['content-type']).toBe('application/pdf');
+    expect(res.headers['content-disposition']).toContain('review.pdf');
+    expect(res.headers['cache-control']).toBe('private, no-store');
+    expect(Buffer.from(res.body).toString()).toBe('%PDF-1.7');
+    expect(prisma.evidenceFile.findFirst.mock.calls[0][0].where).toEqual({
+      id: FILE,
+      evidence: { assessment: { organisationId: ORG } },
+    });
+
+    prisma.evidenceFile.findFirst.mockResolvedValue({
+      fileName: 'review.pdf',
+      mimeType: 'application/pdf',
+      data: Buffer.from('%PDF-1.7'),
+      evidence: { assessment: assessment({ employee: { userId: null } }) },
+    });
+    expect((await get(`/files/${FILE}/content`, withAssessments())).status).toBe(404);
+  });
+});
+
+describe('GET /employees/:id/performance-summary (BE-032)', () => {
+  it("summarises the employee's goals, without ratings or free text", async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-20T09:00:00Z'));
+    try {
+      employees({ caller: { id: ME }, found: dbEmployee({ managerId: ME }) });
+      prisma.goal.findMany.mockResolvedValue([
+        { title: 'Lead an incident review', status: 'active', progress: 40, dueDate: new Date('2026-12-01') },
+        { title: 'Pass the audit', status: 'active', progress: 10, dueDate: new Date('2027-01-31') },
+        { title: 'Read the policy', status: 'active', progress: 0, dueDate: null },
+        { title: 'Shadow a lead', status: 'completed', progress: 100, dueDate: new Date('2026-11-01') },
+      ]);
+      const res = await get(`/employees/${OTHER}/performance-summary`, as());
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({
+        employee_id: OTHER,
+        period: 'current',
+        visibility: 'summary',
+        goals: [
+          { title: 'Lead an incident review', status: 'at_risk', rating: null },
+          { title: 'Pass the audit', status: 'on_track', rating: null },
+          { title: 'Read the policy', status: 'not_started', rating: null },
+          { title: 'Shadow a lead', status: 'achieved', rating: null },
+        ],
+        overall_rating: null,
+        withheld_fields: [],
+        as_of: '2026-12-20T09:00:00.000Z',
+      });
+      expect(prisma.goal.findMany.mock.calls[0][0].where).toEqual({
+        employeeId: OTHER,
+        organisationId: ORG,
+        status: { in: ['active', 'completed'] },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("hides colleagues' goals", async () => {
+    employees({ caller: { id: ME }, found: dbEmployee({ managerId: OTHER }) });
+    expect((await get(`/employees/${OTHER}/performance-summary`, as())).status).toBe(404);
+    expect(prisma.goal.findMany).not.toHaveBeenCalled();
   });
 });
