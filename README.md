@@ -453,7 +453,8 @@ The team lead's dashboard. A manager's team is their direct reports: employees w
 - Average capability score: for each employee, the average of verified ÷ required level (capped at 100%) over their verified skills; the card averages those employees (`employeesWithResults`).
 - Pending verification: employees with at least one skill waiting for the manager. Complete assessments: employees with at least one skill neither verified nor waiting.
 - Skill gaps: per skill, the average gap among employees who fall short, how many fall short (`employeesAffected`) of how many were verified (`employeesAssessed`). Priority: 2+ levels `critical`, 1+ `moderate`, else `minor`.
-- Not built yet, returned with `available: false`: Skills improved (needs assessment cycles), development plans and learning.
+- Skills improved (`cards.skillsImproved`): skills whose verified level rose between each report's last two released capability assessments, `{ value, employeesCompared, items: [{ employeeId, fullName, skillKey, name, from, to }], available }`. Only skills the reviewer verified both times count. Reports with fewer than two released assessments are not compared; `value` is `null` when nobody was.
+- Review development plans and Follow up on learning (the `review_development_plans` and `follow_up_learning` actions) need the `ld_library` feature, otherwise `available: false` and `pending: null`. Plans: the reports' active development plans with a goal past its due date, or past the plan's end date. Learning: the reports' training that is assigned or in progress and past its due date. Both add `employeeIds`, the reports concerned.
 
 `npm run seed:team` (after `seed:org-admin`) gives the seeded admin an employee record and three direct reports in IT Infrastructure: one verified with gaps, one awaiting verification and one not assessed. Running it again resets them.
 
