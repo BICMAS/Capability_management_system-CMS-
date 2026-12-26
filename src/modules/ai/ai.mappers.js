@@ -151,12 +151,19 @@ export function toSkill(skillKey, skill, framework, frameworkUpdatedAt) {
     status: skill.isActive === false ? 'archived' : 'published',
     // Changes when the skill or the level framework does.
     version: updated.toISOString(),
-    levels: framework.map((l) => ({
-      level: l.level,
-      label: l.label,
-      description: l.description || null,
-      indicators: [{ id: `${skillKey}#L${l.level}`, text: `${skill.name}: ${l.description || l.label}` }],
-    })),
+    // The skill's own wording for a level when it has one, else the level framework's.
+    levels: framework.map((l) => {
+      const own = (Array.isArray(skill.levels) ? skill.levels : []).find((x) => x.level === l.level);
+      const description = own?.description || l.description || null;
+      return {
+        level: l.level,
+        label: own?.label || l.label,
+        description,
+        indicators: own?.indicators?.length
+          ? own.indicators.map((text, i) => ({ id: `${skillKey}#L${l.level}.${i + 1}`, text }))
+          : [{ id: `${skillKey}#L${l.level}`, text: `${skill.name}: ${description || l.label}` }],
+      };
+    }),
     updated_at: updated.toISOString(),
   };
 }

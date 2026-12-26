@@ -217,7 +217,7 @@ export async function getSkill(auth, skillKey) {
     where: byRef
       ? { organisationId, ref: { equals: value, mode: 'insensitive' } }
       : { organisationId, nameKey: nameKeyOf(value) },
-    select: { name: true, category: true, description: true, isActive: true, updatedAt: true },
+    select: { name: true, category: true, description: true, levels: true, isActive: true, updatedAt: true },
     orderBy: { updatedAt: 'desc' },
   });
   const skill =
@@ -371,6 +371,7 @@ export async function getSkills(auth, query) {
       ref: true,
       category: true,
       description: true,
+      levels: true,
       isActive: true,
       updatedAt: true,
     },

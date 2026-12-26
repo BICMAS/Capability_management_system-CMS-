@@ -830,6 +830,9 @@ model Skill {
   description    String   @default("")
   // An external code, e.g. a SFIA skill code. Gives the skill its skillKey when set.
   ref            String?
+  // What each level looks like for this skill: [{ level, label, description, indicators }].
+  // Levels it does not describe use the organisation's level framework.
+  levels         Json?
   isActive       Boolean  @default(true) @map("is_active")
   createdAt      DateTime @default(now()) @map("created_at")
   updatedAt      DateTime @updatedAt @map("updated_at")
