@@ -1271,11 +1271,12 @@ model Application {
   createdAt       DateTime @default(now()) @map("created_at")
   updatedAt       DateTime @updatedAt @map("updated_at")
 
-  organisation Organisation          @relation(fields: [organisationId], references: [id], onDelete: Restrict)
-  vacancy      Vacancy               @relation(fields: [vacancyId], references: [id], onDelete: Cascade)
-  notes        ApplicationNote[]
-  assessments  CandidateAssessment[]
-  interviews   CandidateInterview[]
+  organisation    Organisation          @relation(fields: [organisationId], references: [id], onDelete: Restrict)
+  vacancy         Vacancy               @relation(fields: [vacancyId], references: [id], onDelete: Cascade)
+  notes           ApplicationNote[]
+  assessments     CandidateAssessment[]
+  interviews      CandidateInterview[]
+  hiringDecisions HiringDecision[]
 
   @@unique([vacancyId, email])
   @@index([organisationId, status])
@@ -1296,6 +1297,27 @@ model ApplicationNote {
 
   @@index([applicationId, createdAt])
   @@map("application_notes")
+}
+
+/// A Hiring Manager's decision on a candidate. Every one is kept (the audit trail); the latest is current.
+model HiringDecision {
+  id            String   @id @default(uuid()) @db.Uuid
+  applicationId String   @map("application_id") @db.Uuid
+  // selected, hold, not_progressed or override
+  decision      String
+  // Why: required for hold, not_progressed and override.
+  note          String   @default("")
+  // An override's outcome before and after: qualified or not_progressed.
+  fromOutcome   String?  @map("from_outcome")
+  toOutcome     String?  @map("to_outcome")
+  byUserId      String?  @map("by_user_id") @db.Uuid
+  byName        String   @map("by_name")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  application Application @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+
+  @@index([applicationId, createdAt])
+  @@map("hiring_decisions")
 }
 
 /// An assessment sent to a candidate: a public link (token stored hashed).

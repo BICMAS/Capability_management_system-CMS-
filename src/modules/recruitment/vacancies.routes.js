@@ -93,6 +93,20 @@ const decisionSchema = z.object({
   note: z.string().trim().max(5000).optional(),
   notifyCandidate: z.boolean().default(true),
 });
+const hiringDecisionSchema = z
+  .object({
+    decision: z.enum(['selected', 'hold', 'not_progressed']),
+    note: z.string().trim().max(5000).default(''),
+    notifyCandidate: z.boolean().default(true),
+  })
+  .refine((b) => b.decision === 'selected' || b.note.length > 0, {
+    message: 'Give a reason for holding or not progressing the candidate',
+    path: ['note'],
+  });
+const hiringOverrideSchema = z.object({
+  to: z.enum(['qualified', 'not_progressed']),
+  reason: z.string().trim().min(15, 'Give a clear reason (at least 15 characters)').max(5000),
+});
 const expiresInDays = z.number().int().min(1).max(30).default(7);
 const assessmentInvite = z.object({ assessmentId: z.uuid().optional(), expiresInDays });
 const interviewInvite = z.object({
@@ -127,6 +141,23 @@ a.post('/:id/stage', validate({ params: idParams, body: stageSchema }), async (r
 a.post('/:id/decision', validate({ params: idParams, body: decisionSchema }), async (req, res) => {
   res.json(await applications.decision(req.auth, req.validated.params.id, req.body));
 });
+// The vacancy's Hiring Manager only:
+// POST /applications/:id/hiring-decision  { decision: selected|hold|not_progressed, note, notifyCandidate? } -> { application }
+a.post(
+  '/:id/hiring-decision',
+  validate({ params: idParams, body: hiringDecisionSchema }),
+  async (req, res) => {
+    res.json(await applications.hiringDecision(req.auth, req.validated.params.id, req.body));
+  },
+);
+// POST /applications/:id/hiring-override  { to: qualified|not_progressed, reason } -> { application }
+a.post(
+  '/:id/hiring-override',
+  validate({ params: idParams, body: hiringOverrideSchema }),
+  async (req, res) => {
+    res.json(await applications.hiringOverride(req.auth, req.validated.params.id, req.body));
+  },
+);
 a.post('/:id/assessment-invite', validate({ params: idParams, body: assessmentInvite }), async (req, res) => {
   res.status(201).json(await applications.inviteToAssessment(req.auth, req.validated.params.id, req.body));
 });

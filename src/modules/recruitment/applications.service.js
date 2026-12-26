@@ -35,9 +35,57 @@ const listSelect = {
   createdAt: true,
   updatedAt: true,
   vacancy: {
-    select: { id: true, title: true, hiringManagerUserId: true, assessment: { select: { passMark: true } } },
+    select: {
+      id: true,
+      title: true,
+      hiringManagerUserId: true,
+      createdById: true,
+      assessment: { select: { passMark: true } },
+    },
+  },
+  hiringDecisions: {
+    select: {
+      id: true,
+      decision: true,
+      note: true,
+      fromOutcome: true,
+      toOutcome: true,
+      byUserId: true,
+      byName: true,
+      createdAt: true,
+    },
+    orderBy: { createdAt: 'asc' },
   },
 };
+
+const presentDecision = (d) => ({
+  id: d.id,
+  decision: d.decision,
+  note: d.note,
+  override: d.decision === 'override' ? { from: d.fromOutcome, to: d.toOutcome } : null,
+  by: { id: d.byUserId, name: d.byName },
+  at: d.createdAt,
+});
+
+/**
+ * The candidate's outcome, for the Hiring Manager: qualified, not_progressed, or pending while they
+ * are still going through the stages. A closed application's status decides it; otherwise the latest
+ * override, otherwise the assessment score against the pass mark. Without a score, HR moving the
+ * candidate on to interview or offer makes them qualified.
+ */
+export function outcomeOf(a) {
+  if (a.status === 'hired') return 'qualified';
+  if (a.status === 'rejected' || a.status === 'withdrawn') return 'not_progressed';
+  const override = a.hiringDecisions.findLast((d) => d.decision === 'override');
+  if (override) return override.toOutcome;
+  const passMark = a.vacancy.assessment?.passMark;
+  if (a.assessmentScore !== null) {
+    return passMark === null || passMark === undefined || a.assessmentScore >= passMark
+      ? 'qualified'
+      : 'not_progressed';
+  }
+  return ['interview', 'offer'].includes(a.status) ? 'qualified' : 'pending';
+}
 
 function presentRow(a) {
   const passMark = a.vacancy.assessment?.passMark;
@@ -57,6 +105,9 @@ function presentRow(a) {
     fromCvBank: Boolean(a.cvBankEntryId),
     appliedAt: a.createdAt,
     updatedAt: a.updatedAt,
+    outcome: outcomeOf(a),
+    // The current Hiring Manager decision (the latest); every one is in the application's hiringDecisions.
+    hiringDecision: a.hiringDecisions.length ? presentDecision(a.hiringDecisions.at(-1)) : null,
   };
 }
 
@@ -117,6 +168,7 @@ export async function get(auth, id) {
     coverLetter: full.coverLetter,
     cvFileName: a.cvFileName,
     consentAt: a.consentAt,
+    hiringDecisions: a.hiringDecisions.map(presentDecision),
     notes: notes.map((n) => ({
       id: n.id,
       kind: n.kind,
@@ -191,6 +243,18 @@ export async function stage(auth, id, status) {
   return get(auth, id);
 }
 
+/** Expires open assessment and interview links, so a rejected candidate can't keep taking them. */
+async function expireLinks(applicationId) {
+  await prisma.candidateAssessment.updateMany({
+    where: { applicationId, submittedAt: null, expiresAt: { gt: new Date() } },
+    data: { expiresAt: new Date() },
+  });
+  await prisma.candidateInterview.updateMany({
+    where: { applicationId, submittedAt: null, expiresAt: { gt: new Date() } },
+    data: { expiresAt: new Date() },
+  });
+}
+
 /** hired or rejected; the candidate is emailed unless notifyCandidate is false. */
 export async function decision(auth, id, { decision: outcome, note: text, notifyCandidate }) {
   need(auth, 'recruitment.manage');
@@ -207,15 +271,7 @@ export async function decision(auth, id, { decision: outcome, note: text, notify
     'decision',
     `${outcome === 'hired' ? 'Hired' : 'Rejected'}${text ? `: ${text}` : ''}`,
   );
-  // Expire open links, so a rejected candidate can't keep taking the assessment.
-  await prisma.candidateAssessment.updateMany({
-    where: { applicationId: id, submittedAt: null, expiresAt: { gt: new Date() } },
-    data: { expiresAt: new Date() },
-  });
-  await prisma.candidateInterview.updateMany({
-    where: { applicationId: id, submittedAt: null, expiresAt: { gt: new Date() } },
-    data: { expiresAt: new Date() },
-  });
+  await expireLinks(id);
   if (notifyCandidate) {
     const org = await prisma.organisation.findUnique({
       where: { id: auth.organisationId },
@@ -248,6 +304,127 @@ export async function decision(auth, id, { decision: outcome, note: text, notify
   const hired = await prisma.application.count({ where: { vacancyId: a.vacancyId, status: 'hired' } });
   const vacancy = await prisma.vacancy.findUnique({ where: { id: a.vacancyId }, select: { openings: true } });
   return { application: await get(auth, id), openingsFilled: hired >= vacancy.openings };
+}
+
+/* ── Hiring Manager decisions ────────────────────────────────────────────── */
+
+const DECISION_LABEL = {
+  selected: 'selected for a physical interview',
+  hold: 'put on hold',
+  not_progressed: 'not progressed',
+};
+
+/** Only the vacancy's Hiring Manager decides on its candidates (HR keeps hire and reject). */
+function asHiringManager(auth, a) {
+  if (a.vacancy.hiringManagerUserId !== auth.userId) {
+    throw new AppError(
+      403,
+      'NOT_HIRING_MANAGER',
+      "Only the vacancy's Hiring Manager can decide on its candidates",
+    );
+  }
+}
+
+function readyForDecision(a) {
+  open(a);
+  const outcome = outcomeOf(a);
+  if (outcome === 'pending') {
+    throw new AppError(409, 'NOT_READY', 'This candidate has not finished the recruitment stages yet');
+  }
+  return outcome;
+}
+
+async function recordDecision(auth, applicationId, data) {
+  await prisma.hiringDecision.create({
+    data: { applicationId, byUserId: auth.userId, byName: await actorName(auth.userId), ...data },
+  });
+}
+
+/** Tells the vacancy's creator (usually HR) what the Hiring Manager decided. */
+async function tellVacancyOwner(auth, a, title) {
+  await notify(
+    auth.organisationId,
+    [a.vacancy.createdById].filter((id) => id && id !== auth.userId),
+    { kind: 'hiring_decision', title, link: `/recruitment/applications/${a.id}` },
+  );
+}
+
+/**
+ * The Hiring Manager's decision: selected (for a physical interview), hold or not_progressed. Selecting
+ * needs a qualified outcome (override it first otherwise). Not progressed rejects the application and
+ * expires its open links. The candidate is emailed for selected and not_progressed unless
+ * notifyCandidate is false.
+ */
+export async function hiringDecision(auth, id, { decision, note: text, notifyCandidate }) {
+  const a = await find(auth, id);
+  asHiringManager(auth, a);
+  const outcome = readyForDecision(a);
+  if (decision === 'selected' && outcome !== 'qualified') {
+    throw new AppError(
+      409,
+      'NOT_QUALIFIED',
+      'Only qualified candidates can be selected. Override the outcome with a reason first.',
+    );
+  }
+  if (decision === 'not_progressed') {
+    const done = await prisma.application.updateMany({
+      where: { id, status: { in: MOVABLE } },
+      data: { status: 'rejected' },
+    });
+    if (!done.count) throw new AppError(409, 'STATUS_CHANGED', 'The application has changed; reload it');
+    await expireLinks(id);
+  }
+  await recordDecision(auth, id, { decision, note: text });
+  await tellVacancyOwner(auth, a, `${a.fullName} was ${DECISION_LABEL[decision]} for ${a.vacancy.title}`);
+
+  if (notifyCandidate && decision !== 'hold') {
+    const org = await prisma.organisation.findUnique({
+      where: { id: auth.organisationId },
+      select: { name: true },
+    });
+    emailCandidate(
+      a.email,
+      decision === 'selected'
+        ? {
+            subject: `Next step: interview for ${a.vacancy.title}`,
+            heading: 'Next step: an interview',
+            firstName: firstNameOf(a.fullName),
+            paragraphs: [
+              `Thank you for your application for the ${a.vacancy.title} role at ${org.name}. We would like to invite you to an in-person interview.`,
+              'Our recruitment team will contact you to arrange a time.',
+            ],
+          }
+        : {
+            subject: `Your application for ${a.vacancy.title}`,
+            heading: 'Thank you for applying',
+            firstName: firstNameOf(a.fullName),
+            paragraphs: [
+              `Thank you for your interest in the ${a.vacancy.title} role at ${org.name}.`,
+              'After careful consideration, we will not be taking your application further on this occasion. We wish you every success.',
+            ],
+          },
+      'hiring_decision',
+    );
+  }
+  return { application: await get(auth, id) };
+}
+
+/**
+ * Changes the threshold-based outcome (qualified or not_progressed) with a reason, which is kept.
+ * It changes what the Hiring Manager may decide next, not the application's status.
+ */
+export async function hiringOverride(auth, id, { to, reason }) {
+  const a = await find(auth, id);
+  asHiringManager(auth, a);
+  const from = readyForDecision(a);
+  if (from === to) throw new AppError(409, 'SAME_OUTCOME', 'The candidate already has this outcome');
+  await recordDecision(auth, id, { decision: 'override', note: reason, fromOutcome: from, toOutcome: to });
+  await tellVacancyOwner(
+    auth,
+    a,
+    `${a.fullName}'s outcome for ${a.vacancy.title} was changed to ${to === 'qualified' ? 'qualified' : 'not progressed'}`,
+  );
+  return { application: await get(auth, id) };
 }
 
 const bumpTo = async (id, status) => {
