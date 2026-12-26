@@ -32,6 +32,10 @@ const listSelect = {
   cvFileName: true,
   cvBankEntryId: true,
   cvAnalysis: true,
+  referredAt: true,
+  referralReason: true,
+  referredById: true,
+  referredByName: true,
   consentAt: true,
   createdAt: true,
   updatedAt: true,
@@ -69,15 +73,17 @@ const presentDecision = (d) => ({
 });
 
 /**
- * The candidate's outcome, for the Hiring Manager: qualified, not_progressed, or pending while they
- * are still going through the stages. A closed application's status decides it; otherwise the latest
- * override, otherwise the assessment score against the pass mark. Without a score, HR moving the
- * candidate on to interview or offer makes them qualified.
+ * The candidate's outcome, for the Hiring Manager: qualified, not_progressed, human_review, or pending
+ * while they are still going through the stages. A closed application's status decides it; then a
+ * referral from HR that no later override has settled (human_review); then the latest override;
+ * then the assessment score against the pass mark. Without a score, HR moving the candidate on to
+ * interview or offer makes them qualified.
  */
 export function outcomeOf(a) {
   if (a.status === 'hired') return 'qualified';
   if (a.status === 'rejected' || a.status === 'withdrawn') return 'not_progressed';
   const override = a.hiringDecisions.findLast((d) => d.decision === 'override');
+  if (a.referredAt && !(override && override.createdAt > a.referredAt)) return 'human_review';
   if (override) return override.toOutcome;
   const passMark = a.vacancy.assessment?.passMark;
   if (a.assessmentScore !== null) {
@@ -107,6 +113,10 @@ function presentRow(a) {
     appliedAt: a.createdAt,
     updatedAt: a.updatedAt,
     outcome: outcomeOf(a),
+    // HR's referral to the Hiring Manager for human review, or null.
+    referral: a.referredAt
+      ? { reason: a.referralReason, by: { id: a.referredById, name: a.referredByName }, at: a.referredAt }
+      : null,
     // The latest saved CV analysis: { result, roleTitle, analysedAt, analysedBy: { id, name } }, or null.
     cvAnalysis: a.cvAnalysis ?? null,
     // The current Hiring Manager decision (the latest); every one is in the application's hiringDecisions.
@@ -335,6 +345,55 @@ const DECISION_LABEL = {
 };
 
 /** Only the vacancy's Hiring Manager decides on its candidates (HR keeps hire and reject). */
+/**
+ * HR sends a candidate whose outcome is not_progressed (below the pass mark, not yet settled) to the
+ * vacancy's Hiring Manager, with a reason. The outcome is human_review until the Hiring Manager
+ * overrides it or does not progress the candidate. The Hiring Manager is notified.
+ */
+export async function refer(auth, id, { reason }) {
+  need(auth, 'recruitment.manage');
+  const a = await find(auth, id);
+  open(a);
+  const outcome = outcomeOf(a);
+  if (outcome === 'human_review') {
+    throw new AppError(
+      409,
+      'ALREADY_REFERRED',
+      'This candidate is already with the Hiring Manager for review',
+    );
+  }
+  if (outcome !== 'not_progressed') {
+    throw new AppError(
+      409,
+      'NOT_BELOW_PASS_MARK',
+      'Only a candidate whose outcome is not progressed can be referred',
+    );
+  }
+  if (!a.vacancy.hiringManagerUserId) {
+    throw new AppError(
+      422,
+      'NO_HIRING_MANAGER',
+      'The vacancy has no Hiring Manager to refer the candidate to',
+    );
+  }
+  await prisma.application.update({
+    where: { id },
+    data: {
+      referredAt: new Date(),
+      referralReason: reason,
+      referredById: auth.userId,
+      referredByName: await actorName(auth.userId),
+    },
+  });
+  await notify(auth.organisationId, [a.vacancy.hiringManagerUserId], {
+    kind: 'hiring_review',
+    title: `${a.fullName} (${a.vacancy.title}) needs your review`,
+    body: reason,
+    link: `/manager/recruitment/${a.vacancy.id}/${a.id}`,
+  });
+  return { application: await get(auth, id) };
+}
+
 function asHiringManager(auth, a) {
   if (a.vacancy.hiringManagerUserId !== auth.userId) {
     throw new AppError(

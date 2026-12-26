@@ -145,6 +145,17 @@ a.post('/:id/stage', validate({ params: idParams, body: stageSchema }), async (r
 a.post('/:id/decision', validate({ params: idParams, body: decisionSchema }), async (req, res) => {
   res.json(await applications.decision(req.auth, req.validated.params.id, req.body));
 });
+// POST /applications/:id/refer  { reason } -> { application }  (recruitment.manage: below the pass mark → human review)
+a.post(
+  '/:id/refer',
+  validate({
+    params: idParams,
+    body: z.object({ reason: z.string().trim().min(10, 'Say why (at least 10 characters)').max(5000) }),
+  }),
+  async (req, res) => {
+    res.json(await applications.refer(req.auth, req.validated.params.id, req.body));
+  },
+);
 // The vacancy's Hiring Manager only:
 // POST /applications/:id/hiring-decision  { decision: selected|hold|not_progressed, note, notifyCandidate? } -> { application }
 a.post(

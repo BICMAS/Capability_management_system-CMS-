@@ -1265,29 +1265,34 @@ model Vacancy {
 }
 
 model Application {
-  id              String   @id @default(uuid()) @db.Uuid
-  organisationId  String   @map("organisation_id") @db.Uuid
-  vacancyId       String   @map("vacancy_id") @db.Uuid
-  fullName        String   @map("full_name")
+  id              String    @id @default(uuid()) @db.Uuid
+  organisationId  String    @map("organisation_id") @db.Uuid
+  vacancyId       String    @map("vacancy_id") @db.Uuid
+  fullName        String    @map("full_name")
   // Stored lower-cased; one application per email per vacancy.
   email           String
   phone           String?
-  coverLetter     String   @default("") @map("cover_letter")
-  cvFileName      String?  @map("cv_file_name")
-  cvMimeType      String?  @map("cv_mime_type")
+  coverLetter     String    @default("") @map("cover_letter")
+  cvFileName      String?   @map("cv_file_name")
+  cvMimeType      String?   @map("cv_mime_type")
   cv              Bytes?
   // When the candidate agreed to their data being processed for this vacancy.
-  consentAt       DateTime @map("consent_at")
+  consentAt       DateTime  @map("consent_at")
   // new, screening, assessment, interview, offer, hired, rejected or withdrawn
-  status          String   @default("new")
-  assessmentScore Int?     @map("assessment_score")
+  status          String    @default("new")
+  assessmentScore Int?      @map("assessment_score")
   // If the candidate came from the CV bank.
-  cvBankEntryId   String?  @map("cv_bank_entry_id") @db.Uuid
+  cvBankEntryId   String?   @map("cv_bank_entry_id") @db.Uuid
   // The latest CV analysis from the AI service: { result, roleTitle, analysedAt, analysedBy: { id, name } }.
   // A screening signal for HR and the Hiring Manager, not a score.
-  cvAnalysis      Json?    @map("cv_analysis")
-  createdAt       DateTime @default(now()) @map("created_at")
-  updatedAt       DateTime @updatedAt @map("updated_at")
+  cvAnalysis      Json?     @map("cv_analysis")
+  // HR sent a candidate below the pass mark to the Hiring Manager to review (human review).
+  referredAt      DateTime? @map("referred_at")
+  referralReason  String?   @map("referral_reason")
+  referredById    String?   @map("referred_by_id") @db.Uuid
+  referredByName  String?   @map("referred_by_name")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
 
   organisation    Organisation          @relation(fields: [organisationId], references: [id], onDelete: Restrict)
   vacancy         Vacancy               @relation(fields: [vacancyId], references: [id], onDelete: Cascade)
