@@ -217,7 +217,15 @@ export async function getSkill(auth, skillKey) {
     where: byRef
       ? { organisationId, ref: { equals: value, mode: 'insensitive' } }
       : { organisationId, nameKey: nameKeyOf(value) },
-    select: { name: true, category: true, description: true, levels: true, isActive: true, updatedAt: true },
+    select: {
+      name: true,
+      category: true,
+      description: true,
+      levels: true,
+      status: true,
+      isActive: true,
+      updatedAt: true,
+    },
     orderBy: { updatedAt: 'desc' },
   });
   const skill =
@@ -343,18 +351,18 @@ export async function getFrameworkLevels(auth) {
 
 /**
  * BE-021, BE-026: the skills library, in the same shape as BE-022. Anyone in the organisation may
- * read it. Library skills are published (active) or archived, never drafts. A skill's levels come
+ * read it. Library skills are draft, published or archived (retired), never awaiting review. A skill's levels come
  * from the level framework, so when the organisation changed since updated_since, every skill did.
  */
 export async function getSkills(auth, query) {
   const organisationId = auth.organisationId;
-  if (query.status === 'draft' || query.status === 'awaiting_review') return { items: [], next_cursor: null };
+  if (query.status === 'awaiting_review') return { items: [], next_cursor: null };
   const { framework, updatedAt } = await frameworkOfOrganisation(organisationId);
   const since = query.updated_since ? new Date(query.updated_since) : null;
   const rows = await prisma.skill.findMany({
     where: {
       organisationId,
-      ...(query.status && { isActive: query.status === 'published' }),
+      ...(query.status && { status: query.status === 'archived' ? 'retired' : query.status }),
       ...(query.category && { category: { equals: query.category, mode: 'insensitive' } }),
       ...(query.q && {
         OR: [
@@ -372,6 +380,7 @@ export async function getSkills(auth, query) {
       category: true,
       description: true,
       levels: true,
+      status: true,
       isActive: true,
       updatedAt: true,
     },

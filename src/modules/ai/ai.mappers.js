@@ -141,6 +141,9 @@ export function toRoleProfile(jobRole) {
  * indicators of their own yet, so each level of the organisation's level framework gives one
  * indicator for the skill. `id` is the skillKey, as in role profiles and capabilities.
  */
+/** The AI service's names for skills library statuses. */
+const SKILL_STATUS = { draft: 'draft', published: 'published', retired: 'archived' };
+
 export function toSkill(skillKey, skill, framework, frameworkUpdatedAt) {
   const updated = skill.updatedAt > frameworkUpdatedAt ? skill.updatedAt : frameworkUpdatedAt;
   return {
@@ -148,7 +151,7 @@ export function toSkill(skillKey, skill, framework, frameworkUpdatedAt) {
     name: skill.name,
     description: skill.description || null,
     category: toCategory(skill.category),
-    status: skill.isActive === false ? 'archived' : 'published',
+    status: SKILL_STATUS[skill.status] ?? (skill.isActive === false ? 'archived' : 'published'),
     // Changes when the skill or the level framework does.
     version: updated.toISOString(),
     // The skill's own wording for a level when it has one, else the level framework's.

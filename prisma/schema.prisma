@@ -833,6 +833,8 @@ model Skill {
   // What each level looks like for this skill: [{ level, label, description, indicators }].
   // Levels it does not describe use the organisation's level framework.
   levels         Json?
+  // draft, published or retired. Only a published skill is active (offered for profiles and records).
+  status         String   @default("published")
   isActive       Boolean  @default(true) @map("is_active")
   createdAt      DateTime @default(now()) @map("created_at")
   updatedAt      DateTime @updatedAt @map("updated_at")

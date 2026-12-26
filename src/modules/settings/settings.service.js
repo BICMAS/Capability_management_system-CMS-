@@ -17,6 +17,7 @@ const skillSelect = {
   description: true,
   ref: true,
   levels: true,
+  status: true,
   isActive: true,
   createdAt: true,
   updatedAt: true,
@@ -67,11 +68,21 @@ async function present(organisationId, skills) {
   });
 }
 
-export async function listSkills(organisationId, { search, category, includeInactive }) {
+/**
+ * Keeps isActive in step with status: only a published skill is active. A change sending only
+ * isActive (older clients) means published when true and draft when false.
+ */
+function withStatus(data) {
+  if (data.status) return { ...data, isActive: data.status === 'published' };
+  if (data.isActive !== undefined) return { ...data, status: data.isActive ? 'published' : 'draft' };
+  return data;
+}
+
+export async function listSkills(organisationId, { search, category, includeInactive, status }) {
   const skills = await prisma.skill.findMany({
     where: {
       organisationId,
-      ...(!includeInactive && { isActive: true }),
+      ...(status ? { status } : !includeInactive && { isActive: true }),
       ...(category && { category }),
       ...(search && { name: { contains: search, mode: 'insensitive' } }),
     },
@@ -97,7 +108,7 @@ const nameTaken = (name) =>
 export async function createSkill(organisationId, data) {
   try {
     const skill = await prisma.skill.create({
-      data: { ...data, organisationId, nameKey: nameKeyOf(data.name) },
+      data: { ...withStatus(data), organisationId, nameKey: nameKeyOf(data.name) },
       select: { id: true },
     });
     return getSkill(organisationId, skill.id);
@@ -112,7 +123,7 @@ export async function updateSkill(organisationId, id, data) {
   try {
     await prisma.skill.update({
       where: { id },
-      data: { ...data, ...(data.name && { nameKey: nameKeyOf(data.name) }) },
+      data: { ...withStatus(data), ...(data.name && { nameKey: nameKeyOf(data.name) }) },
       select: { id: true },
     });
   } catch (err) {

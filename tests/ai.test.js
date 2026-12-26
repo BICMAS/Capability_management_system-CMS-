@@ -698,7 +698,7 @@ describe('GET /skills (BE-021, BE-026)', () => {
     const query = prisma.skill.findMany.mock.calls[0][0];
     expect(query.where).toEqual({
       organisationId: ORG,
-      isActive: true,
+      status: 'published',
       category: { equals: 'behavioural', mode: 'insensitive' },
       OR: [
         { name: { contains: 'customer', mode: 'insensitive' } },
@@ -733,14 +733,22 @@ describe('GET /skills (BE-021, BE-026)', () => {
     expect(prisma.skill.findMany.mock.calls[0][0].where).toEqual({ organisationId: ORG });
   });
 
-  it('has no drafts, and marks inactive skills archived', async () => {
-    expect((await get('/skills?status=draft', as())).body).toEqual({ items: [], next_cursor: null });
+  it('lists drafts and retired (archived) skills by status, and none awaiting review', async () => {
+    expect((await get('/skills?status=awaiting_review', as())).body).toEqual({
+      items: [],
+      next_cursor: null,
+    });
     expect(prisma.skill.findMany).not.toHaveBeenCalled();
 
     prisma.organisation.findUnique.mockResolvedValue({ levelFramework: null, updatedAt: OLD });
-    prisma.skill.findMany.mockResolvedValue([librarySkill({ isActive: false })]);
-    const res = await get('/skills?status=archived', as());
-    expect(prisma.skill.findMany.mock.calls[0][0].where.isActive).toBe(false);
+    prisma.skill.findMany.mockResolvedValue([librarySkill({ status: 'draft', isActive: false })]);
+    let res = await get('/skills?status=draft', as());
+    expect(prisma.skill.findMany.mock.calls[0][0].where.status).toBe('draft');
+    expect(res.body.items[0].status).toBe('draft');
+
+    prisma.skill.findMany.mockResolvedValue([librarySkill({ status: 'retired', isActive: false })]);
+    res = await get('/skills?status=archived', as());
+    expect(prisma.skill.findMany.mock.calls[1][0].where.status).toBe('retired');
     expect(res.body.items[0].status).toBe('archived');
   });
 
