@@ -35,6 +35,14 @@ const fields = {
     .min(20, 'Write the consent wording in full (at least 20 characters)')
     .max(4000)
     .nullable(),
+  // The AI-avatar interview stage. Replaced as a whole on update.
+  interview: z.object({
+    enabled: z.boolean(),
+    passMark: z.number().int().min(0).max(100).nullable().default(null),
+    questionSetId: z.uuid().nullable().default(null),
+  }),
+  // Whether candidates keep their camera on in the assessment and interview.
+  camera: z.enum(['off', 'optional', 'required']),
 };
 const optional = Object.fromEntries(Object.entries(fields).map(([k, f]) => [k, f.optional()]));
 const createSchema = z.object(optional);
