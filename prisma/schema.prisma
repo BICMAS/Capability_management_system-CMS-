@@ -1253,11 +1253,12 @@ model Vacancy {
   createdAt           DateTime  @default(now()) @map("created_at")
   updatedAt           DateTime  @updatedAt @map("updated_at")
 
-  organisation Organisation   @relation(fields: [organisationId], references: [id], onDelete: Restrict)
-  jobRole      JobRole?       @relation(fields: [jobRoleId], references: [id], onDelete: SetNull)
-  department   Department?    @relation(fields: [departmentId], references: [id], onDelete: SetNull)
-  assessment   OrgAssessment? @relation(fields: [assessmentId], references: [id], onDelete: SetNull)
-  applications Application[]
+  organisation    Organisation     @relation(fields: [organisationId], references: [id], onDelete: Restrict)
+  jobRole         JobRole?         @relation(fields: [jobRoleId], references: [id], onDelete: SetNull)
+  department      Department?      @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  assessment      OrgAssessment?   @relation(fields: [assessmentId], references: [id], onDelete: SetNull)
+  applications    Application[]
+  cvBankFitChecks CvBankFitCheck[]
 
   @@index([organisationId, status])
   @@map("vacancies")
@@ -1282,6 +1283,9 @@ model Application {
   assessmentScore Int?     @map("assessment_score")
   // If the candidate came from the CV bank.
   cvBankEntryId   String?  @map("cv_bank_entry_id") @db.Uuid
+  // The latest CV analysis from the AI service: { result, roleTitle, analysedAt, analysedBy: { id, name } }.
+  // A screening signal for HR and the Hiring Manager, not a score.
+  cvAnalysis      Json?    @map("cv_analysis")
   createdAt       DateTime @default(now()) @map("created_at")
   updatedAt       DateTime @updatedAt @map("updated_at")
 
@@ -1400,11 +1404,31 @@ model CvBankEntry {
   createdAt         DateTime  @default(now()) @map("created_at")
   updatedAt         DateTime  @updatedAt @map("updated_at")
 
-  organisation Organisation @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  organisation Organisation     @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  fitChecks    CvBankFitCheck[]
 
   @@unique([organisationId, email])
   @@index([consentUntil])
   @@map("cv_bank")
+}
+
+/// How well a CV bank candidate's CV fits a vacancy, from the AI service. The latest per vacancy is kept.
+model CvBankFitCheck {
+  id             String   @id @default(uuid()) @db.Uuid
+  cvBankEntryId  String   @map("cv_bank_entry_id") @db.Uuid
+  vacancyId      String   @map("vacancy_id") @db.Uuid
+  // The AI service's CV analysis against the vacancy's role.
+  result         Json
+  roleTitle      String   @map("role_title")
+  analysedById   String?  @map("analysed_by_id") @db.Uuid
+  analysedByName String   @map("analysed_by_name")
+  analysedAt     DateTime @default(now()) @map("analysed_at")
+
+  entry   CvBankEntry @relation(fields: [cvBankEntryId], references: [id], onDelete: Cascade)
+  vacancy Vacancy     @relation(fields: [vacancyId], references: [id], onDelete: Cascade)
+
+  @@unique([cvBankEntryId, vacancyId])
+  @@map("cv_bank_fit_checks")
 }
 
 /// An approved assessment from the organisation's library, given to an employee to take

@@ -31,6 +31,7 @@ const listSelect = {
   assessmentScore: true,
   cvFileName: true,
   cvBankEntryId: true,
+  cvAnalysis: true,
   consentAt: true,
   createdAt: true,
   updatedAt: true,
@@ -106,6 +107,8 @@ function presentRow(a) {
     appliedAt: a.createdAt,
     updatedAt: a.updatedAt,
     outcome: outcomeOf(a),
+    // The latest saved CV analysis: { result, roleTitle, analysedAt, analysedBy: { id, name } }, or null.
+    cvAnalysis: a.cvAnalysis ?? null,
     // The current Hiring Manager decision (the latest); every one is in the application's hiringDecisions.
     hiringDecision: a.hiringDecisions.length ? presentDecision(a.hiringDecisions.at(-1)) : null,
   };
@@ -221,6 +224,23 @@ async function addNote(auth, applicationId, kind, text) {
 export async function note(auth, id, text) {
   await find(auth, id);
   await addNote(auth, id, 'note', text);
+  return get(auth, id);
+}
+
+/** Keeps the latest CV analysis: anyone who can see the application (hiring managers included). */
+export async function saveCvAnalysis(auth, id, { result, roleTitle }) {
+  await find(auth, id);
+  await prisma.application.update({
+    where: { id },
+    data: {
+      cvAnalysis: {
+        result,
+        roleTitle,
+        analysedAt: new Date().toISOString(),
+        analysedBy: { id: auth.userId, name: await actorName(auth.userId) },
+      },
+    },
+  });
   return get(auth, id);
 }
 

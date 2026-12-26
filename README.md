@@ -534,6 +534,11 @@ Permissions: `recruitment.view` (see everything), `recruitment.manage` (create a
 - Both need an open application (`409 APPLICATION_CLOSED`) whose outcome is not `pending` (`409 NOT_READY`), and answer `{ application }`.
 - Applications in the list carry `outcome` and `hiringDecision` (the latest, or `null`); one application also has `hiringDecisions`, oldest first: `{ id, decision, note, override: { from, to } | null, by: { id, name }, at }`.
 
+**Saved CV analyses and fit checks.** The AI service analyses a CV against a role; BCMS keeps the result as it came (an object, up to 200 KB) with the role title, who ran it and when. A screening signal, not a score.
+
+- `PUT /applications/:id/cv-analysis { result, roleTitle }`: anyone who can see the application, hiring managers included. Keeps the latest. Applications in the list and the detail carry `cvAnalysis: { result, roleTitle, analysedAt, analysedBy: { id, name } }` or `null`.
+- `PUT /cv-bank/:id/fit-checks/:vacancyId { result, roleTitle }`: `recruitment.manage`, for a vacancy of the organisation (`404` otherwise). Keeps the latest per vacancy. CV bank entries carry `fitChecks: [{ vacancy: { id, title }, result, roleTitle, analysedAt, analysedBy }]`, newest first; a vacancy's are deleted with it.
+
 ### Video avatar: `/api/v1/avatar`
 
 `POST /avatar/sessions { purpose: "coach", coach?: "female" | "male" }` checks the `ai_coaching` feature and the person's monthly minutes (`AVATAR_MONTHLY_MINUTES`), then returns a short-lived token from the provider in `AVATAR_PROVIDER`, with `provider` saying which one:

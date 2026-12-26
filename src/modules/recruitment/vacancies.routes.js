@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import { validate } from '../../middleware/validate.js';
-import { recruitmentRouter, today } from './common.js';
+import { recruitmentRouter, today, cvAnalysisSchema } from './common.js';
 import * as vacancies from './vacancies.service.js';
 import * as applications from './applications.service.js';
 
@@ -134,6 +134,10 @@ a.post('/:id/notes', validate({ params: idParams, body: noteSchema }), async (re
   res
     .status(201)
     .json({ application: await applications.note(req.auth, req.validated.params.id, req.body.text) });
+});
+// PUT /applications/:id/cv-analysis  { result, roleTitle } -> { application }  (keeps the latest)
+a.put('/:id/cv-analysis', validate({ params: idParams, body: cvAnalysisSchema }), async (req, res) => {
+  res.json({ application: await applications.saveCvAnalysis(req.auth, req.validated.params.id, req.body) });
 });
 a.post('/:id/stage', validate({ params: idParams, body: stageSchema }), async (req, res) => {
   res.json({ application: await applications.stage(req.auth, req.validated.params.id, req.body.status) });

@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { Router } from 'express';
 import multer from 'multer';
+import { z } from 'zod';
 
 import { prisma } from '../../lib/prisma.js';
 import { sendMail } from '../../lib/mailer.js';
@@ -10,6 +11,14 @@ import { authenticate, requireFeature } from '../../middleware/auth.js';
 import { AppError } from '../../utils/AppError.js';
 
 export const FEATURE = 'talent_assessment';
+
+/** A CV analysis from the AI service (talent.analyze_cv), kept as it came, up to 200 KB. */
+export const cvAnalysisSchema = z.object({
+  result: z
+    .record(z.string(), z.unknown(), { error: 'result must be the analysis object' })
+    .refine((r) => JSON.stringify(r).length <= 200_000, 'The analysis is too large'),
+  roleTitle: z.string().trim().min(1, 'Name the role the CV was compared with').max(200),
+});
 
 /** An organisation router with the Talent Assessment feature. */
 export function recruitmentRouter() {
