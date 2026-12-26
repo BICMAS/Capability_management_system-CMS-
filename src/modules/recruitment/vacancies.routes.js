@@ -28,6 +28,13 @@ const fields = {
   departmentId: z.uuid().nullable(),
   assessmentId: z.uuid().nullable(),
   hiringManagerUserId: z.uuid().nullable(),
+  // What candidates agree to; {organisation} becomes the organisation's name. null: the default wording.
+  consentText: z
+    .string()
+    .trim()
+    .min(20, 'Write the consent wording in full (at least 20 characters)')
+    .max(4000)
+    .nullable(),
 };
 const optional = Object.fromEntries(Object.entries(fields).map(([k, f]) => [k, f.optional()]));
 const createSchema = z.object(optional);

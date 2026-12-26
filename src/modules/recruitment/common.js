@@ -12,6 +12,14 @@ import { AppError } from '../../utils/AppError.js';
 
 export const FEATURE = 'talent_assessment';
 
+/** What candidates agree to when a vacancy has no wording of its own. */
+export const DEFAULT_CONSENT =
+  'I agree that {organisation} may process my application, CV and assessment responses to assess my suitability for this vacancy, including with AI-assisted tools reviewed by people. My data is kept for 12 months after the vacancy closes and then deleted. I can ask for a copy or deletion at any time.';
+
+/** The consent wording candidates see for a vacancy, with the organisation's name filled in. */
+export const consentFor = (vacancy, organisationName) =>
+  (vacancy.consentText || DEFAULT_CONSENT).replaceAll('{organisation}', organisationName);
+
 /** A CV analysis from the AI service (talent.analyze_cv), kept as it came, up to 200 KB. */
 export const cvAnalysisSchema = z.object({
   result: z

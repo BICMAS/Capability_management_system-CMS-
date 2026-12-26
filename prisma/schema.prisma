@@ -1217,6 +1217,8 @@ model Vacancy {
   hiringManagerUserId String?   @map("hiring_manager_user_id") @db.Uuid
   title               String
   description         String    @default("")
+  // What candidates agree to when applying; {organisation} is the organisation's name. Null: the default wording.
+  consentText         String?   @map("consent_text")
   location            String    @default("")
   // full_time, part_time, contract, temporary or internship
   employmentType      String    @default("full_time") @map("employment_type")
@@ -1268,6 +1270,8 @@ model Application {
   cv              Bytes?
   // When the candidate agreed to their data being processed for this vacancy.
   consentAt       DateTime  @map("consent_at")
+  // The exact wording the candidate agreed to.
+  consentText     String    @default("") @map("consent_text")
   // new, screening, assessment, interview, offer, hired, rejected or withdrawn
   status          String    @default("new")
   assessmentScore Int?      @map("assessment_score")
