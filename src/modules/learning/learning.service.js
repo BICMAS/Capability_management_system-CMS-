@@ -167,7 +167,7 @@ async function assertCanAllocate(auth, caller, employeeId) {
     throw new AppError(
       403,
       'NOT_THEIR_MANAGER',
-      "Only the employee's line manager or a learning manager can allocate training",
+      "Only HR or the employee's line manager can allocate training to this employee",
     );
   }
   return employee;
@@ -250,8 +250,8 @@ export async function allocate(auth, input) {
 }
 
 /**
- * The employee moves their own training to in_progress or completed. The line manager or a
- * learning manager can also change the due date, add notes or cancel it.
+ * The employee moves their own training to in_progress or completed. The line manager or HR
+ * (learning.manage) can also change the due date, add notes or cancel it.
  */
 export async function updateTraining(auth, id, data) {
   const caller = await callerEmployee(auth);

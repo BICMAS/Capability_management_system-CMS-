@@ -398,7 +398,7 @@ Reviewing the generated skills (approve, edit, submit for review) and employees 
 
 ### Development plans from the AI (BE-050 … BE-053)
 
-When a line manager or learning manager accepts a development plan the AI service drafted, the app saves it with `POST /api/v1/development-plans` (BE-052); an accepted adjustment goes to `PATCH /api/v1/development-plans/:id` (BE-053). Both need the `ld_library` feature and `learning.manage`, or being the employee's line manager (`403 NOT_THEIR_MANAGER`). Bodies use the AI service's snake_case names, and both answer `{ plan }` in the same shape the AI service reads.
+When the employee's line manager or HR (`learning.manage`) accepts a development plan the AI service drafted, the app saves it with `POST /api/v1/development-plans` (BE-052); an accepted adjustment goes to `PATCH /api/v1/development-plans/:id` (BE-053). Both need the `ld_library` feature and `learning.manage`, or being the employee's line manager (`403 NOT_THEIR_MANAGER`). Bodies use the AI service's snake_case names, and both answer `{ plan }` in the same shape the AI service reads.
 
 - **Saving a plan:** `{ employee_id, owner_id?, role_id?, role_profile_version?, start_date, end_date, objectives?, goals: [{ skill_id, from_level, to_level, priority?, objective, due_date?, expected_outcomes?, success_indicator_ids?, milestones?, actions: [{ type, title, description?, catalogue_item_id?, scenario_id?, due_date? }] }], source?: { type: "ai" | "ai_edited" | "manual", draft_id, model, prompt_version } }`.
   - Each goal becomes a `Goal` with `planId` (titled "Reach level 4 in Customer focus"), so it also shows on the employee's growth page. `skill_id` must be a skill in the employee's role profile or the skills library (`422 UNKNOWN_SKILL`).
