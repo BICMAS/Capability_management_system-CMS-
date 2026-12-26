@@ -12,6 +12,7 @@ import {
   logoutSchema,
   mfaVerifySchema,
   mfaResendSchema,
+  backupCodesSchema,
   microsoftStartQuery,
   microsoftCallbackSchema,
   ssoSettingsSchema,
@@ -65,11 +66,24 @@ authRouter.post(
 // POST /api/v1/auth/logout  { everywhere? } -> 204  (cancels this token; everywhere: all of the user's tokens)
 authRouter.post('/logout', authenticate, validate({ body: logoutSchema }), controller.logout);
 
-// POST /api/v1/auth/mfa/verify  { mfaToken, code } -> same as a successful login
+// POST /api/v1/auth/mfa/verify  { mfaToken, code } or { mfaToken, backupCode } -> same as a successful login
 authRouter.post('/mfa/verify', attemptLimiter, validate({ body: mfaVerifySchema }), controller.verifyMfa);
 
 // POST /api/v1/auth/mfa/resend  { mfaToken } -> { mfaRequired, mfaToken, expiresIn, delivery, resendAfter }
 authRouter.post('/mfa/resend', attemptLimiter, validate({ body: mfaResendSchema }), controller.resendMfa);
+
+// GET /api/v1/auth/mfa/backup-codes -> { total, remaining, createdAt }  (the codes are never shown again)
+authRouter.get('/mfa/backup-codes', authenticate, controller.backupCodeStatus);
+
+// POST /api/v1/auth/mfa/backup-codes  { password } -> 201 { codes: ["XXXX-XXXX-XXXX", ...10], createdAt }
+//   Shown once; replaces any earlier codes. Each signs in once in place of the emailed code.
+authRouter.post(
+  '/mfa/backup-codes',
+  attemptLimiter,
+  authenticate,
+  validate({ body: backupCodesSchema }),
+  controller.createBackupCodes,
+);
 
 // GET /api/v1/auth/microsoft/start?org=<slug> | ?email=<email>  [&redirect=true] -> { url } or 302
 authRouter.get(
