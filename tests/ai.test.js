@@ -420,6 +420,45 @@ describe('GET /skills/:skillId (BE-022)', () => {
     });
   });
 
+  it("uses the skill's own level wording and indicators where it has them", async () => {
+    prisma.skill.findFirst.mockResolvedValue({
+      name: 'Negotiation',
+      category: 'technical',
+      description: '',
+      isActive: true,
+      updatedAt: SKILL_TIME,
+      levels: [
+        {
+          level: 3,
+          label: 'Closes deals',
+          description: 'Negotiates standard terms alone.',
+          indicators: ['Prepares a walk-away point', 'Trades concessions'],
+        },
+        { level: 5, label: '', description: 'Leads complex negotiations.', indicators: [] },
+      ],
+    });
+    organisation();
+    const res = await get('/skills/name%3Anegotiation', as());
+    expect(res.body.levels[2]).toEqual({
+      level: 3,
+      label: 'Closes deals',
+      description: 'Negotiates standard terms alone.',
+      indicators: [
+        { id: 'name:negotiation#L3.1', text: 'Prepares a walk-away point' },
+        { id: 'name:negotiation#L3.2', text: 'Trades concessions' },
+      ],
+    });
+    // Wording but no label or indicators: the framework's label, one indicator from the wording.
+    expect(res.body.levels[4]).toMatchObject({
+      description: 'Leads complex negotiations.',
+      indicators: [{ id: 'name:negotiation#L5', text: 'Negotiation: Leads complex negotiations.' }],
+    });
+    expect(res.body.levels[4].label).not.toBe('');
+    // Levels it does not describe keep the framework's wording.
+    expect(res.body.levels[0].indicators).toHaveLength(1);
+    expect(res.body.levels[0].indicators[0].id).toBe('name:negotiation#L1');
+  });
+
   it('marks an inactive library skill archived', async () => {
     prisma.skill.findFirst.mockResolvedValue({
       name: 'Typing',

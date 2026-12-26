@@ -25,6 +25,19 @@ const skillFields = {
     .nullable()
     .transform((v) => v || null),
   isActive: z.boolean(),
+  // What each level looks like for this skill. Replaces the skill's levels when sent.
+  levels: z
+    .array(
+      z.object({
+        level: z.number().int().min(1).max(7),
+        label: z.string().trim().max(60).default(''),
+        description: z.string().trim().min(1, 'Describe the level').max(1000),
+        indicators: z.array(z.string().trim().min(1).max(300)).max(10).default([]),
+      }),
+    )
+    .max(7)
+    .refine((l) => new Set(l.map((x) => x.level)).size === l.length, 'Each level appears once')
+    .transform((l) => [...l].sort((a, b) => a.level - b.level)),
 };
 
 export const createSkillSchema = z.object({
@@ -32,6 +45,7 @@ export const createSkillSchema = z.object({
   category: skillFields.category,
   description: skillFields.description.default(''),
   ref: skillFields.ref.optional(),
+  levels: skillFields.levels.optional(),
 });
 
 export const updateSkillSchema = z

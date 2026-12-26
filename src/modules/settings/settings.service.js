@@ -16,6 +16,7 @@ const skillSelect = {
   category: true,
   description: true,
   ref: true,
+  levels: true,
   isActive: true,
   createdAt: true,
   updatedAt: true,
@@ -54,13 +55,14 @@ async function present(organisationId, skills) {
       ...(uses.get(skillKeyOf({ name: s.name })) ?? []),
     ]);
     const roles = new Set([...matches].map((m) => m.jobRoleId));
-    const levels = [...matches].map((m) => m.requiredLevel).filter((l) => l !== null && l !== undefined);
+    const required = [...matches].map((m) => m.requiredLevel).filter((l) => l !== null && l !== undefined);
     return {
       ...s,
+      levels: s.levels ?? [],
       skillKey,
       jobRoleCount: roles.size,
       employeeCount: [...roles].reduce((n, id) => n + (employeesIn.get(id) ?? 0), 0),
-      requiredLevels: levels.length ? { min: Math.min(...levels), max: Math.max(...levels) } : null,
+      requiredLevels: required.length ? { min: Math.min(...required), max: Math.max(...required) } : null,
     };
   });
 }

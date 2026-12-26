@@ -1,0 +1,132 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import request from 'supertest';
+
+vi.mock('../src/lib/prisma.js', () => {
+  const model = () => ({
+    findUnique: vi.fn(),
+    findFirst: vi.fn(),
+    findMany: vi.fn(),
+    create: vi.fn(),
+    update: vi.fn(),
+    groupBy: vi.fn(),
+  });
+  return {
+    prisma: {
+      user: model(),
+      organisation: model(),
+      employee: model(),
+      jobRoleSkill: model(),
+      skill: model(),
+      $disconnect: vi.fn(),
+    },
+  };
+});
+
+const { prisma } = await import('../src/lib/prisma.js');
+const { createApp } = await import('../src/app.js');
+const { signAccessToken } = await import('../src/lib/jwt.js');
+const app = createApp();
+
+const ORG = '22222222-2222-4222-8222-222222222222';
+const USER = '11111111-1111-4111-8111-111111111111';
+const SKILL = 'a0000000-0000-4000-8000-000000000001';
+
+const as = (permissions = ['structure.manage']) => {
+  const user = {
+    id: USER,
+    organisationId: ORG,
+    isSuperAdmin: false,
+    isActive: true,
+    organisation: { isActive: true, features: [] },
+    role: { isSystem: false, permissions },
+  };
+  prisma.user.findUnique.mockResolvedValue(user);
+  return { Authorization: `Bearer ${signAccessToken(user)}` };
+};
+
+const stored = (o = {}) => ({
+  id: SKILL,
+  name: 'Negotiation',
+  category: 'technical',
+  description: '',
+  ref: null,
+  levels: null,
+  isActive: true,
+  createdAt: new Date('2026-12-01T00:00:00Z'),
+  updatedAt: new Date('2026-12-01T00:00:00Z'),
+  ...o,
+});
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  prisma.jobRoleSkill.findMany.mockResolvedValue([]);
+  prisma.employee.groupBy.mockResolvedValue([]);
+});
+
+describe('level descriptions for a skill', () => {
+  it('saves the levels sent with a new skill, in level order', async () => {
+    const headers = as();
+    prisma.skill.create.mockResolvedValue({ id: SKILL });
+    prisma.skill.findFirst.mockResolvedValue(stored());
+    const res = await request(app)
+      .post('/api/v1/skills')
+      .set(headers)
+      .send({
+        name: 'Negotiation',
+        category: 'technical',
+        levels: [
+          { level: 4, description: 'Negotiates complex deals.' },
+          {
+            level: 2,
+            label: 'Supports',
+            description: 'Prepares for negotiations.',
+            indicators: [' Lists options '],
+          },
+        ],
+      });
+    expect(res.status).toBe(201);
+    expect(prisma.skill.create.mock.calls[0][0].data.levels).toEqual([
+      {
+        level: 2,
+        label: 'Supports',
+        description: 'Prepares for negotiations.',
+        indicators: ['Lists options'],
+      },
+      { level: 4, label: '', description: 'Negotiates complex deals.', indicators: [] },
+    ]);
+  });
+
+  it('replaces the levels when a skill is edited, and returns them', async () => {
+    const headers = as();
+    const levels = [{ level: 3, label: '', description: 'Closes standard deals alone.', indicators: [] }];
+    prisma.skill.findFirst.mockResolvedValueOnce(stored()).mockResolvedValueOnce(stored({ levels }));
+    prisma.skill.update.mockResolvedValue({ id: SKILL });
+    const res = await request(app).patch(`/api/v1/skills/${SKILL}`).set(headers).send({ levels });
+    expect(res.status).toBe(200);
+    expect(prisma.skill.update.mock.calls[0][0].data).toEqual({ levels });
+    expect(res.body.skill.levels).toEqual(levels);
+  });
+
+  it('shows no levels for a skill without any', async () => {
+    const headers = as([]);
+    prisma.skill.findMany.mockResolvedValue([stored()]);
+    const res = await request(app).get('/api/v1/skills').set(headers);
+    expect(res.body.skills[0].levels).toEqual([]);
+  });
+
+  it('refuses a level given twice, outside 1-7 or without a description', async () => {
+    const headers = as();
+    for (const levels of [
+      [
+        { level: 2, description: 'A' },
+        { level: 2, description: 'B' },
+      ],
+      [{ level: 8, description: 'A' }],
+      [{ level: 3, description: '  ' }],
+    ]) {
+      const res = await request(app).patch(`/api/v1/skills/${SKILL}`).set(headers).send({ levels });
+      expect(res.status).toBe(400);
+    }
+    expect(prisma.skill.update).not.toHaveBeenCalled();
+  });
+});
