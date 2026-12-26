@@ -1234,17 +1234,24 @@ model OrgAssessmentVersion {
 }
 
 model OrgAssessmentQuestion {
-  id           String   @id @default(uuid()) @db.Uuid
-  assessmentId String   @map("assessment_id") @db.Uuid
-  position     Int
-  title        String
-  text         String
-  responseType String   @map("response_type")
-  competency   String
-  difficulty   String
-  rubric       String   @default("")
-  createdAt    DateTime @default(now()) @map("created_at")
-  updatedAt    DateTime @updatedAt @map("updated_at")
+  id             String    @id @default(uuid()) @db.Uuid
+  assessmentId   String    @map("assessment_id") @db.Uuid
+  position       Int
+  title          String
+  text           String
+  responseType   String    @map("response_type")
+  competency     String
+  difficulty     String
+  rubric         String    @default("")
+  // An approver's decision on this question while the assessment is in review: approved, returned
+  // or rejected (null: not reviewed). Editing the question clears it.
+  reviewDecision String?   @map("review_decision")
+  reviewComment  String?   @map("review_comment")
+  reviewedById   String?   @map("reviewed_by_id") @db.Uuid
+  reviewedByName String?   @map("reviewed_by_name")
+  reviewedAt     DateTime? @map("reviewed_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
 
   assessment OrgAssessment         @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
   options    OrgAssessmentOption[]

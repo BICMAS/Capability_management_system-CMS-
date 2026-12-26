@@ -47,6 +47,15 @@ const templateQuery = z.object({
   assessmentType: z.enum(values(ASSESSMENT_TYPES)).optional(),
   roleFamily: z.enum(values(ROLE_FAMILIES)).optional(),
 });
+const reviewSchema = z
+  .object({
+    decision: z.enum(['approved', 'returned', 'rejected']),
+    comment: z.string().trim().max(2000).default(''),
+  })
+  .refine((v) => v.decision === 'approved' || v.comment.length >= 3, {
+    path: ['comment'],
+    message: 'Say what needs changing',
+  });
 const returnSchema = z.object({ note: z.string().trim().min(3, 'Say what needs changing').max(2000) });
 
 const r = orgAssessmentRouter;
@@ -95,6 +104,16 @@ r.patch(
   async (req, res) => {
     const { id, questionId } = req.validated.params;
     res.json({ question: await service.updateQuestion(req.auth, id, questionId, req.body) });
+  },
+);
+// POST /org-assessments/:id/questions/:questionId/review { decision: approved|returned|rejected, comment? }
+//   -> { question }  (an approver, while the assessment awaits approval; returned/rejected need a comment)
+r.post(
+  '/:id/questions/:questionId/review',
+  validate({ params: questionParams, body: reviewSchema }),
+  async (req, res) => {
+    const { id, questionId } = req.validated.params;
+    res.json({ question: await service.reviewQuestion(req.auth, id, questionId, req.body) });
   },
 );
 r.delete('/:id/questions/:questionId', validate({ params: questionParams }), async (req, res) => {
