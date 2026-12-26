@@ -75,6 +75,9 @@ const publicVacancy = (v, full, organisationName) => ({
   ...(full && {
     description: v.description,
     hasAssessment: Boolean(v.assessmentId),
+    hasInterview: v.interviewEnabled,
+    // off, optional or required: whether the candidate will be asked to keep their camera on.
+    camera: v.camera,
     // What the candidate agrees to by applying.
     consentText: consentFor(v, organisationName),
   }),
@@ -213,7 +216,7 @@ async function candidateAssessment(token) {
           organisationId: true,
           vacancyId: true,
           status: true,
-          vacancy: { select: { title: true, organisation: { select: { name: true } } } },
+          vacancy: { select: { title: true, camera: true, organisation: { select: { name: true } } } },
         },
       },
     },
@@ -254,6 +257,7 @@ function assessmentView(c, questions) {
   return {
     organisation: c.application.vacancy.organisation.name,
     vacancy: c.application.vacancy.title,
+    camera: c.application.vacancy.camera,
     candidate: firstNameOf(c.application.fullName),
     assessment: {
       name: c.assessment.name,
@@ -363,7 +367,7 @@ async function candidateInterview(token) {
           fullName: true,
           organisationId: true,
           vacancyId: true,
-          vacancy: { select: { title: true, organisation: { select: { name: true } } } },
+          vacancy: { select: { title: true, camera: true, organisation: { select: { name: true } } } },
         },
       },
     },
@@ -382,6 +386,7 @@ publicRecruitmentRouter.get(
     res.json({
       organisation: i.application.vacancy.organisation.name,
       vacancy: i.application.vacancy.title,
+      camera: i.application.vacancy.camera,
       candidate: firstNameOf(i.application.fullName),
       state: i.submittedAt ? 'submitted' : i.expiresAt <= new Date() ? 'expired' : 'open',
       expiresAt: i.expiresAt,

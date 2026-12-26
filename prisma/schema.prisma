@@ -1179,11 +1179,12 @@ model OrgAssessment {
   createdAt         DateTime  @default(now()) @map("created_at")
   updatedAt         DateTime  @updatedAt @map("updated_at")
 
-  organisation Organisation            @relation(fields: [organisationId], references: [id], onDelete: Restrict)
-  questions    OrgAssessmentQuestion[]
-  vacancies    Vacancy[]
-  candidates   CandidateAssessment[]
-  talent       TalentAssessment[]
+  organisation       Organisation            @relation(fields: [organisationId], references: [id], onDelete: Restrict)
+  questions          OrgAssessmentQuestion[]
+  vacancies          Vacancy[]               @relation("VacancyAssessment")
+  interviewVacancies Vacancy[]               @relation("VacancyInterviewQuestionSet")
+  candidates         CandidateAssessment[]
+  talent             TalentAssessment[]
 
   @@index([organisationId, status])
   @@map("org_assessments")
@@ -1223,48 +1224,55 @@ model OrgAssessmentOption {
 }
 
 model Vacancy {
-  id                  String    @id @default(uuid()) @db.Uuid
-  organisationId      String    @map("organisation_id") @db.Uuid
-  jobRoleId           String?   @map("job_role_id") @db.Uuid
-  departmentId        String?   @map("department_id") @db.Uuid
-  assessmentId        String?   @map("assessment_id") @db.Uuid
-  hiringManagerUserId String?   @map("hiring_manager_user_id") @db.Uuid
-  title               String
-  description         String    @default("")
+  id                     String    @id @default(uuid()) @db.Uuid
+  organisationId         String    @map("organisation_id") @db.Uuid
+  jobRoleId              String?   @map("job_role_id") @db.Uuid
+  departmentId           String?   @map("department_id") @db.Uuid
+  assessmentId           String?   @map("assessment_id") @db.Uuid
+  hiringManagerUserId    String?   @map("hiring_manager_user_id") @db.Uuid
+  title                  String
+  description            String    @default("")
   // What candidates agree to when applying; {organisation} is the organisation's name. Null: the default wording.
-  consentText         String?   @map("consent_text")
-  location            String    @default("")
+  consentText            String?   @map("consent_text")
+  location               String    @default("")
   // full_time, part_time, contract, temporary or internship
-  employmentType      String    @default("full_time") @map("employment_type")
+  employmentType         String    @default("full_time") @map("employment_type")
   // on_site, hybrid or remote
-  workplace           String    @default("on_site")
-  salaryMin           Int?      @map("salary_min")
-  salaryMax           Int?      @map("salary_max")
-  currency            String?
-  openings            Int       @default(1)
-  closingDate         DateTime? @map("closing_date") @db.Date
+  workplace              String    @default("on_site")
+  salaryMin              Int?      @map("salary_min")
+  salaryMax              Int?      @map("salary_max")
+  currency               String?
+  openings               Int       @default(1)
+  closingDate            DateTime? @map("closing_date") @db.Date
   // draft, awaiting_approval, returned, approved, published, paused or closed
-  status              String    @default("draft")
-  returnNote          String?   @map("return_note")
-  submittedAt         DateTime? @map("submitted_at")
-  submittedById       String?   @map("submitted_by_id") @db.Uuid
-  decidedAt           DateTime? @map("decided_at")
-  decidedById         String?   @map("decided_by_id") @db.Uuid
-  publishedAt         DateTime? @map("published_at")
-  closedAt            DateTime? @map("closed_at")
+  status                 String    @default("draft")
+  returnNote             String?   @map("return_note")
+  submittedAt            DateTime? @map("submitted_at")
+  submittedById          String?   @map("submitted_by_id") @db.Uuid
+  decidedAt              DateTime? @map("decided_at")
+  decidedById            String?   @map("decided_by_id") @db.Uuid
+  publishedAt            DateTime? @map("published_at")
+  closedAt               DateTime? @map("closed_at")
   // Why it was closed (filled, cancelled, on hold…), as the person closing it wrote it.
-  closeReason         String?   @map("close_reason")
-  createdById         String?   @map("created_by_id") @db.Uuid
-  createdAt           DateTime  @default(now()) @map("created_at")
-  updatedAt           DateTime  @updatedAt @map("updated_at")
+  closeReason            String?   @map("close_reason")
+  // The AI-avatar interview stage: whether it runs, its pass mark (0-100) and its approved question set.
+  interviewEnabled       Boolean   @default(false) @map("interview_enabled")
+  interviewPassMark      Int?      @map("interview_pass_mark")
+  interviewQuestionSetId String?   @map("interview_question_set_id") @db.Uuid
+  // Whether candidates keep their camera on in the assessment and interview: off, optional or required.
+  camera                 String    @default("off")
+  createdById            String?   @map("created_by_id") @db.Uuid
+  createdAt              DateTime  @default(now()) @map("created_at")
+  updatedAt              DateTime  @updatedAt @map("updated_at")
 
-  organisation    Organisation     @relation(fields: [organisationId], references: [id], onDelete: Restrict)
-  jobRole         JobRole?         @relation(fields: [jobRoleId], references: [id], onDelete: SetNull)
-  department      Department?      @relation(fields: [departmentId], references: [id], onDelete: SetNull)
-  assessment      OrgAssessment?   @relation(fields: [assessmentId], references: [id], onDelete: SetNull)
-  applications    Application[]
-  cvBankFitChecks CvBankFitCheck[]
-  candidateEmails CandidateEmail[]
+  organisation         Organisation     @relation(fields: [organisationId], references: [id], onDelete: Restrict)
+  jobRole              JobRole?         @relation(fields: [jobRoleId], references: [id], onDelete: SetNull)
+  department           Department?      @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  assessment           OrgAssessment?   @relation("VacancyAssessment", fields: [assessmentId], references: [id], onDelete: SetNull)
+  interviewQuestionSet OrgAssessment?   @relation("VacancyInterviewQuestionSet", fields: [interviewQuestionSetId], references: [id], onDelete: SetNull)
+  applications         Application[]
+  cvBankFitChecks      CvBankFitCheck[]
+  candidateEmails      CandidateEmail[]
 
   @@index([organisationId, status])
   @@map("vacancies")

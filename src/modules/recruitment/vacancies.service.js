@@ -34,6 +34,7 @@ const include = {
   jobRole: { select: { id: true, title: true } },
   department: { select: { id: true, name: true } },
   assessment: { select: { id: true, name: true, status: true, durationMinutes: true, passMark: true } },
+  interviewQuestionSet: { select: { id: true, name: true, status: true } },
   organisation: { select: { slug: true } },
 };
 
@@ -81,6 +82,12 @@ async function present(vacancies) {
       jobRole: v.jobRole,
       department: v.department,
       assessment: v.assessment,
+      interview: {
+        enabled: v.interviewEnabled,
+        passMark: v.interviewPassMark,
+        questionSet: v.interviewQuestionSet,
+      },
+      camera: v.camera,
       hiringManager: users.get(v.hiringManagerUserId) ?? null,
       createdBy: users.get(v.createdById) ?? null,
       applications: Object.values(pipeline).reduce((a, b) => a + b, 0),
@@ -171,6 +178,19 @@ async function checkLinks(auth, data) {
       throw new AppError(422, 'ASSESSMENT_NOT_APPROVED', 'Choose an approved recruitment assessment');
     }
   }
+  if (data.interview?.questionSetId) {
+    const a = await prisma.orgAssessment.findFirst({
+      where: { id: data.interview.questionSetId, organisationId: org },
+      select: { status: true },
+    });
+    if (!a || a.status !== 'approved') {
+      throw new AppError(
+        422,
+        'QUESTION_SET_NOT_APPROVED',
+        'Choose an approved assessment for the interview questions',
+      );
+    }
+  }
   if (data.hiringManagerUserId) {
     const u = await prisma.user.findFirst({
       where: { id: data.hiringManagerUserId, organisationId: org, isActive: true },
@@ -186,6 +206,17 @@ async function checkLinks(auth, data) {
   }
 }
 
+// The API's { interview: { enabled, passMark, questionSetId } } as vacancy columns.
+function columns({ interview, ...data }) {
+  if (!interview) return data;
+  return {
+    ...data,
+    interviewEnabled: interview.enabled,
+    interviewPassMark: interview.passMark,
+    interviewQuestionSetId: interview.questionSetId,
+  };
+}
+
 export async function create(auth, data) {
   need(auth, 'recruitment.manage');
   await checkLinks(auth, data);
@@ -198,7 +229,7 @@ export async function create(auth, data) {
   if (!title) throw AppError.badRequest('Give a title or choose a job role');
   const v = await prisma.vacancy.create({
     data: {
-      ...data,
+      ...columns(data),
       title,
       closingDate: toDate(data.closingDate),
       organisationId: auth.organisationId,
@@ -226,7 +257,10 @@ export async function update(auth, id, data) {
   await checkLinks(auth, { salaryMin: v.salaryMin, salaryMax: v.salaryMax, ...data });
   await prisma.vacancy.update({
     where: { id: v.id },
-    data: { ...data, ...(data.closingDate !== undefined && { closingDate: toDate(data.closingDate) }) },
+    data: {
+      ...columns(data),
+      ...(data.closingDate !== undefined && { closingDate: toDate(data.closingDate) }),
+    },
   });
   return get(auth, v.id);
 }
@@ -252,6 +286,21 @@ export async function submit(auth, id) {
   }
   if (v.assessment && v.assessment.status !== 'approved') {
     throw new AppError(422, 'ASSESSMENT_NOT_APPROVED', 'The linked assessment is no longer approved');
+  }
+  if (v.interviewEnabled) {
+    if (!v.interviewQuestionSet || v.interviewPassMark === null) {
+      throw new AppError(
+        422,
+        'INCOMPLETE',
+        'Choose the interview questions and pass mark before submitting',
+        {
+          fields: ['interview'],
+        },
+      );
+    }
+    if (v.interviewQuestionSet.status !== 'approved') {
+      throw new AppError(422, 'QUESTION_SET_NOT_APPROVED', 'The interview questions are no longer approved');
+    }
   }
   await claim(
     'vacancy',
