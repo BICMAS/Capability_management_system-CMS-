@@ -87,6 +87,7 @@ async function present(vacancies) {
       decidedAt: v.decidedAt,
       publishedAt: v.publishedAt,
       closedAt: v.closedAt,
+      closeReason: v.closeReason,
       createdAt: v.createdAt,
       updatedAt: v.updatedAt,
     };
@@ -304,8 +305,11 @@ const MOVES = {
   close: { from: ['approved', 'published', 'paused'], to: 'closed' },
 };
 
-/** publish (approved or paused), pause (published) or close (approved, published or paused). */
-export async function move(auth, id, action) {
+/**
+ * publish (approved or paused), pause (published) or close (approved, published or paused). Closing
+ * keeps the reason given.
+ */
+export async function move(auth, id, action, { reason } = {}) {
   need(auth, 'recruitment.manage');
   const v = await find(auth, id);
   const { from, to } = MOVES[action];
@@ -326,7 +330,7 @@ export async function move(auth, id, action) {
     {
       status: to,
       ...(action === 'publish' && !v.publishedAt && { publishedAt: new Date() }),
-      ...(action === 'close' && { closedAt: new Date() }),
+      ...(action === 'close' && { closedAt: new Date(), closeReason: reason || null }),
     },
     'The vacancy has changed; reload it',
   );

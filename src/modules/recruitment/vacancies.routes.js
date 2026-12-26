@@ -77,11 +77,22 @@ v.post('/:id/approve', validate({ params: idParams }), async (req, res) => {
 v.post('/:id/return', validate({ params: idParams, body: returnSchema }), async (req, res) => {
   res.json({ vacancy: await vacancies.decide(req.auth, req.validated.params.id, false, req.body.note) });
 });
-for (const action of ['publish', 'pause', 'close']) {
+for (const action of ['publish', 'pause']) {
   v.post(`/:id/${action}`, validate({ params: idParams }), async (req, res) => {
     res.json({ vacancy: await vacancies.move(req.auth, req.validated.params.id, action) });
   });
 }
+// POST /vacancies/:id/close  { reason? } -> { vacancy }  (the reason is kept as closeReason)
+v.post(
+  '/:id/close',
+  validate({
+    params: idParams,
+    body: z.object({ reason: z.string().trim().max(1000).optional() }).default({}),
+  }),
+  async (req, res) => {
+    res.json({ vacancy: await vacancies.move(req.auth, req.validated.params.id, 'close', req.body) });
+  },
+);
 
 // Applications: /api/v1/applications
 const appListQuery = z.object({

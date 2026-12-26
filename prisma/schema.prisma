@@ -1236,6 +1236,8 @@ model Vacancy {
   decidedById         String?   @map("decided_by_id") @db.Uuid
   publishedAt         DateTime? @map("published_at")
   closedAt            DateTime? @map("closed_at")
+  // Why it was closed (filled, cancelled, on hold…), as the person closing it wrote it.
+  closeReason         String?   @map("close_reason")
   createdById         String?   @map("created_by_id") @db.Uuid
   createdAt           DateTime  @default(now()) @map("created_at")
   updatedAt           DateTime  @updatedAt @map("updated_at")

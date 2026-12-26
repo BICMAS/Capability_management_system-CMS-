@@ -155,6 +155,63 @@ describe('recruitment permissions', () => {
   });
 });
 
+describe('closing a vacancy', () => {
+  const vacancyRow = (o = {}) => ({
+    id: VAC,
+    organisationId: ORG,
+    title: 'Engineer',
+    status: 'published',
+    closingDate: null,
+    openings: 1,
+    hiringManagerUserId: null,
+    createdById: USER,
+    jobRole: null,
+    department: null,
+    assessment: null,
+    organisation: { slug: 'acme' },
+    publishedAt: new Date(),
+    closedAt: null,
+    closeReason: null,
+    ...o,
+  });
+
+  beforeEach(() => {
+    prisma.vacancy.updateMany.mockResolvedValue({ count: 1 });
+    prisma.application.groupBy.mockResolvedValue([]);
+    prisma.user.findMany.mockResolvedValue([]);
+  });
+
+  it('keeps the reason given and shows it on the vacancy', async () => {
+    const headers = signIn(['recruitment.manage']);
+    prisma.vacancy.findFirst
+      .mockResolvedValueOnce(vacancyRow())
+      .mockResolvedValue(
+        vacancyRow({ status: 'closed', closedAt: new Date(), closeReason: 'Filled internally' }),
+      );
+    const res = await request(app)
+      .post(`/api/v1/vacancies/${VAC}/close`)
+      .set(headers)
+      .send({ reason: ' Filled internally ' });
+    expect(res.status).toBe(200);
+    expect(prisma.vacancy.updateMany.mock.calls[0][0].data).toMatchObject({
+      status: 'closed',
+      closeReason: 'Filled internally',
+    });
+    expect(res.body.vacancy.closeReason).toBe('Filled internally');
+  });
+
+  it('still closes without a reason', async () => {
+    const headers = signIn(['recruitment.manage']);
+    prisma.vacancy.findFirst.mockResolvedValue(vacancyRow());
+    const res = await request(app).post(`/api/v1/vacancies/${VAC}/close`).set(headers);
+    expect(res.status).toBe(200);
+    expect(prisma.vacancy.updateMany.mock.calls[0][0].data).toMatchObject({
+      status: 'closed',
+      closeReason: null,
+    });
+  });
+});
+
 describe('CV bank', () => {
   it('deletes entries whose consent has expired', async () => {
     prisma.cvBankEntry.deleteMany.mockResolvedValue({ count: 2 });
