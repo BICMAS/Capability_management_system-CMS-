@@ -25,16 +25,20 @@ const questionParams = idParams.extend({ questionId: z.uuid({ error: 'Invalid qu
 const passMark = z.number().int().min(0).max(100).nullable();
 
 const optionalFields = Object.fromEntries(Object.entries(templateFields).map(([k, f]) => [k, f.optional()]));
+// The job roles the assessment is for; replaces the current list.
+const jobRoleIds = z.array(z.uuid({ error: 'Invalid job role id' })).max(50, 'Link at most 50 roles');
 const createSchema = z.object({
   templateId: z.uuid().optional(),
   ...optionalFields,
   passMark: passMark.optional(),
+  jobRoleIds: jobRoleIds.optional(),
 });
 const updateSchema = z
-  .object({ ...optionalFields, passMark: passMark.optional() })
+  .object({ ...optionalFields, passMark: passMark.optional(), jobRoleIds: jobRoleIds.optional() })
   .refine((v) => Object.values(v).some((x) => x !== undefined), 'Provide at least one field to update');
 const listQuery = z.object({
   status: z.enum(STATUSES).optional(),
+  jobRoleId: z.uuid().optional(),
   assessmentType: z.enum(values(ASSESSMENT_TYPES)).optional(),
   search: z.string().trim().max(120).optional(),
 });
@@ -50,11 +54,11 @@ const r = orgAssessmentRouter;
 r.get('/templates', validate({ query: templateQuery }), async (req, res) =>
   res.json(await service.listTemplates(req.validated.query)),
 );
-// GET /org-assessments?status=&assessmentType=&search= -> { assessments, counts }
+// GET /org-assessments?status=&assessmentType=&jobRoleId=&search= -> { assessments, counts }
 r.get('/', validate({ query: listQuery }), async (req, res) =>
   res.json(await service.list(req.auth, req.validated.query)),
 );
-// POST /org-assessments { templateId? , name, purpose, assessmentType, roleFamily, targetProficiency, durationMinutes, competencies, passMark }
+// POST /org-assessments { templateId? , name, purpose, assessmentType, roleFamily, targetProficiency, durationMinutes, competencies, passMark, jobRoleIds? }
 r.post('/', validate({ body: createSchema }), async (req, res) => {
   res.status(201).json({ assessment: await service.create(req.auth, req.body) });
 });

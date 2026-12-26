@@ -58,6 +58,8 @@ function present(a, questions) {
     revising: a.version > 0 && a.status !== 'approved' && a.status !== 'retired',
     returnNote: a.returnNote,
     sourceTemplateId: a.sourceTemplateId,
+    // The job roles this assessment is for.
+    jobRoles: (a.roles ?? []).map((r) => r.jobRole),
     submittedAt: a.submittedAt,
     decidedAt: a.decidedAt,
     createdAt: a.createdAt,
@@ -67,10 +69,14 @@ function present(a, questions) {
   };
 }
 
+const rolesInclude = {
+  roles: { select: { jobRole: { select: { id: true, title: true } } }, orderBy: { createdAt: 'asc' } },
+};
+
 async function find(auth, id) {
   const a = await prisma.orgAssessment.findFirst({
     where: { id, organisationId: auth.organisationId },
-    include: { _count: { select: { questions: true } } },
+    include: { _count: { select: { questions: true } }, ...rolesInclude },
   });
   if (!a) throw AppError.notFound('Assessment not found');
   return a;
@@ -120,15 +126,16 @@ export async function listTemplates({ search, assessmentType, roleFamily }) {
   };
 }
 
-export async function list(auth, { status, search, assessmentType }) {
+export async function list(auth, { status, search, assessmentType, jobRoleId }) {
   const rows = await prisma.orgAssessment.findMany({
     where: {
       organisationId: auth.organisationId,
       ...(status && { status }),
       ...(assessmentType && { assessmentType }),
+      ...(jobRoleId && { roles: { some: { jobRoleId } } }),
       ...(search && { name: { contains: search, mode: 'insensitive' } }),
     },
-    include: { _count: { select: { questions: true } } },
+    include: { _count: { select: { questions: true } }, ...rolesInclude },
     orderBy: { updatedAt: 'desc' },
   });
   const counts = Object.fromEntries(
@@ -149,8 +156,21 @@ export async function get(auth, id) {
 }
 
 /** Creates an assessment, either blank or copied (with its questions) from a published master template. */
-export async function create(auth, { templateId, ...data }) {
+/** Checks the job roles are the organisation's; returns the link rows to create. */
+async function roleLinks(auth, jobRoleIds) {
+  const ids = [...new Set(jobRoleIds)];
+  if (!ids.length) return [];
+  const found = await prisma.jobRole.count({
+    where: { id: { in: ids }, organisationId: auth.organisationId },
+  });
+  if (found !== ids.length)
+    throw new AppError(422, 'UNKNOWN_JOB_ROLE', 'Choose job roles in your organisation');
+  return ids.map((jobRoleId) => ({ jobRoleId }));
+}
+
+export async function create(auth, { templateId, jobRoleIds = [], ...data }) {
   need(auth, 'recruitment.manage');
+  const roles = await roleLinks(auth, jobRoleIds);
   let base = data;
   let questions = [];
   if (templateId) {
@@ -190,6 +210,7 @@ export async function create(auth, { templateId, ...data }) {
       competencies: base.competencies ?? [],
       passMark: base.passMark ?? null,
       createdById: auth.userId,
+      roles: { create: roles },
       questions: {
         create: questions.map((q, position) => ({
           position,
@@ -211,9 +232,15 @@ export async function create(auth, { templateId, ...data }) {
   return get(auth, a.id);
 }
 
-export async function update(auth, id, data) {
+/**
+ * Changes a draft or returned assessment. Linked roles alone can change at any time before it is
+ * retired, since they change nothing a candidate or employee answers.
+ */
+export async function update(auth, id, { jobRoleIds, ...data }) {
   need(auth, 'recruitment.manage');
-  const a = await editable(auth, id);
+  const a = Object.keys(data).length ? await editable(auth, id) : await find(auth, id);
+  if (a.status === 'retired')
+    throw new AppError(409, 'NOT_EDITABLE', 'Retired assessments cannot be changed');
   if (data.competencies) {
     const used = await prisma.orgAssessmentQuestion.findMany({
       where: { assessmentId: a.id },
@@ -227,7 +254,16 @@ export async function update(auth, id, data) {
       });
     }
   }
-  await prisma.orgAssessment.update({ where: { id: a.id }, data });
+  const roles = jobRoleIds && (await roleLinks(auth, jobRoleIds));
+  await prisma.$transaction([
+    ...(Object.keys(data).length ? [prisma.orgAssessment.update({ where: { id: a.id }, data })] : []),
+    ...(roles
+      ? [
+          prisma.orgAssessmentRole.deleteMany({ where: { assessmentId: a.id } }),
+          prisma.orgAssessmentRole.createMany({ data: roles.map((r) => ({ ...r, assessmentId: a.id })) }),
+        ]
+      : []),
+  ]);
   return get(auth, a.id);
 }
 
@@ -553,6 +589,7 @@ export async function copy(auth, id) {
       competencies: a.competencies,
       passMark: a.passMark,
       createdById: auth.userId,
+      roles: { create: a.roles.map((r) => ({ jobRoleId: r.jobRole.id })) },
       questions: {
         create: questions.map((q, position) => ({
           position,
