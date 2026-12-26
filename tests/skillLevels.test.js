@@ -130,3 +130,52 @@ describe('level descriptions for a skill', () => {
     expect(prisma.skill.update).not.toHaveBeenCalled();
   });
 });
+
+describe('draft, published and retired skills', () => {
+  it('saves a new draft as inactive, and a new skill as published by default', async () => {
+    const headers = as();
+    prisma.skill.create.mockResolvedValue({ id: SKILL });
+    prisma.skill.findFirst.mockResolvedValue(stored({ status: 'draft', isActive: false }));
+    await request(app)
+      .post('/api/v1/skills')
+      .set(headers)
+      .send({ name: 'Negotiation', category: 'technical', status: 'draft' });
+    expect(prisma.skill.create.mock.calls[0][0].data).toMatchObject({ status: 'draft', isActive: false });
+
+    await request(app).post('/api/v1/skills').set(headers).send({ name: 'Pricing', category: 'technical' });
+    expect(prisma.skill.create.mock.calls[1][0].data).toMatchObject({ status: 'published', isActive: true });
+  });
+
+  it('refuses to create a retired skill', async () => {
+    const res = await request(app)
+      .post('/api/v1/skills')
+      .set(as())
+      .send({ name: 'Negotiation', category: 'technical', status: 'retired' });
+    expect(res.status).toBe(400);
+  });
+
+  it('keeps isActive in step with the status, and reads isActive alone as published or draft', async () => {
+    const headers = as();
+    prisma.skill.findFirst.mockResolvedValue(stored());
+    prisma.skill.update.mockResolvedValue({ id: SKILL });
+    const patch = (body) => request(app).patch(`/api/v1/skills/${SKILL}`).set(headers).send(body);
+    await patch({ status: 'published' });
+    await patch({ status: 'retired' });
+    await patch({ isActive: false });
+    await patch({ isActive: true });
+    expect(prisma.skill.update.mock.calls.map((c) => c[0].data)).toEqual([
+      { status: 'published', isActive: true },
+      { status: 'retired', isActive: false },
+      { isActive: false, status: 'draft' },
+      { isActive: true, status: 'published' },
+    ]);
+  });
+
+  it('lists skills with one status', async () => {
+    const headers = as([]);
+    prisma.skill.findMany.mockResolvedValue([stored({ status: 'draft', isActive: false })]);
+    const res = await request(app).get('/api/v1/skills?status=draft').set(headers);
+    expect(prisma.skill.findMany.mock.calls[0][0].where).toEqual({ organisationId: ORG, status: 'draft' });
+    expect(res.body.skills[0].status).toBe('draft');
+  });
+});

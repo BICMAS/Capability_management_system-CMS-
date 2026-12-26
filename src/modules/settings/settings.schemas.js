@@ -10,6 +10,9 @@ const booleanQuery = z
   .transform((v) => v === 'true')
   .optional();
 
+// A draft is kept out of profiles and records until it is published; a retired skill is no longer used.
+export const SKILL_STATUSES = ['draft', 'published', 'retired'];
+
 const skillFields = {
   name: z
     .string()
@@ -25,6 +28,7 @@ const skillFields = {
     .nullable()
     .transform((v) => v || null),
   isActive: z.boolean(),
+  status: z.enum(SKILL_STATUSES, { error: `Status must be one of: ${SKILL_STATUSES.join(', ')}` }),
   // What each level looks like for this skill. Replaces the skill's levels when sent.
   levels: z
     .array(
@@ -46,6 +50,7 @@ export const createSkillSchema = z.object({
   description: skillFields.description.default(''),
   ref: skillFields.ref.optional(),
   levels: skillFields.levels.optional(),
+  status: z.enum(['draft', 'published'], { error: 'A new skill is draft or published' }).default('published'),
 });
 
 export const updateSkillSchema = z
@@ -56,6 +61,8 @@ export const listSkillsQuery = z.object({
   search: z.string().trim().max(120).optional(),
   category: z.enum(SKILL_CATEGORIES).optional(),
   includeInactive: booleanQuery,
+  // Only skills with this status (instead of active ones, or all with includeInactive).
+  status: z.enum(SKILL_STATUSES).optional(),
 });
 
 export const frameworkSchema = z.object({

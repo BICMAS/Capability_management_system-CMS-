@@ -36,7 +36,7 @@ skillRouter.get('/', validate({ query: listSkillsQuery }), controller.listSkills
 skillRouter.post('/', canManage, validate({ body: createSkillSchema }), controller.createSkill);
 // GET /skills/:id -> { skill }
 skillRouter.get('/:id', validate({ params: idParams }), controller.getSkill);
-// PATCH /skills/:id  { name?, category?, description?, ref?, isActive? } -> { skill }
+// PATCH /skills/:id  { name?, category?, description?, ref?, levels?, status?, isActive? } -> { skill }
 skillRouter.patch(
   '/:id',
   canManage,
