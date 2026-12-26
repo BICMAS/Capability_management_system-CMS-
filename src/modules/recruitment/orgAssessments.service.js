@@ -134,19 +134,51 @@ export async function listTemplates({ search, assessmentType, roleFamily }) {
     include: { _count: { select: { questions: true } } },
     orderBy: { name: 'asc' },
   });
+  return { templates: templates.map((t) => presentTemplate(t, t._count.questions)) };
+}
+
+const presentTemplate = (t, questionCount) => ({
+  id: t.id,
+  name: t.name,
+  purpose: t.purpose,
+  assessmentType: t.assessmentType,
+  assessmentTypeLabel: labelOf(ASSESSMENT_TYPES, t.assessmentType),
+  roleFamily: t.roleFamily,
+  roleFamilyLabel: labelOf(ROLE_FAMILIES, t.roleFamily),
+  targetProficiency: t.targetProficiency,
+  durationMinutes: t.durationMinutes,
+  competencies: t.competencies,
+  questionCount,
+});
+
+/**
+ * A published master template with its questions, to look at before copying it. Copying brings the
+ * answer keys and marking guides along, so they are shown too. Drafts and archived templates are
+ * not found.
+ */
+export async function getTemplate(id) {
+  const t = await prisma.assessmentTemplate.findUnique({
+    where: { id },
+    include: { questions: { include: { options: true }, orderBy: { position: 'asc' } } },
+  });
+  if (!t || t.status !== 'PUBLISHED') throw AppError.notFound('Template not found');
   return {
-    templates: templates.map((t) => ({
-      id: t.id,
-      name: t.name,
-      purpose: t.purpose,
-      assessmentType: t.assessmentType,
-      assessmentTypeLabel: labelOf(ASSESSMENT_TYPES, t.assessmentType),
-      roleFamily: t.roleFamily,
-      roleFamilyLabel: labelOf(ROLE_FAMILIES, t.roleFamily),
-      targetProficiency: t.targetProficiency,
-      durationMinutes: t.durationMinutes,
-      competencies: t.competencies,
-      questionCount: t._count.questions,
+    ...presentTemplate(t, t.questions.length),
+    questions: t.questions.map((q, index) => ({
+      id: q.id,
+      code: questionCode(index),
+      number: index + 1,
+      title: q.title,
+      text: q.text,
+      responseType: q.responseType,
+      responseTypeLabel: labelOf(RESPONSE_TYPES, q.responseType),
+      competency: q.competency,
+      difficulty: q.difficulty,
+      difficultyLabel: labelOf(DIFFICULTY_LEVELS, q.difficulty),
+      rubric: q.rubric,
+      options: [...q.options]
+        .sort((x, y) => x.position - y.position)
+        .map((o) => ({ id: o.id, text: o.text, isCorrect: o.isCorrect })),
     })),
   };
 }
