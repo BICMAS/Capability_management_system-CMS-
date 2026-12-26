@@ -167,7 +167,7 @@ async function find(auth, id) {
 export async function get(auth, id) {
   const a = await find(auth, id);
   const [full, notes, assessments, interviews] = await Promise.all([
-    prisma.application.findUnique({ where: { id }, select: { coverLetter: true } }),
+    prisma.application.findUnique({ where: { id }, select: { coverLetter: true, consentText: true } }),
     prisma.applicationNote.findMany({ where: { applicationId: id }, orderBy: { createdAt: 'desc' } }),
     prisma.candidateAssessment.findMany({
       where: { applicationId: id },
@@ -181,6 +181,7 @@ export async function get(auth, id) {
     coverLetter: full.coverLetter,
     cvFileName: a.cvFileName,
     consentAt: a.consentAt,
+    consentText: full.consentText,
     hiringDecisions: a.hiringDecisions.map(presentDecision),
     notes: notes.map((n) => ({
       id: n.id,

@@ -2,7 +2,7 @@ import { prisma } from '../../lib/prisma.js';
 import { notify } from '../../lib/notify.js';
 import { env } from '../../config/env.js';
 import { AppError } from '../../utils/AppError.js';
-import { has, need, actorName, claim, day, today, toDate, emailsWhere } from './common.js';
+import { has, need, actorName, claim, day, today, toDate, emailsWhere, DEFAULT_CONSENT } from './common.js';
 import { checkApprover, approvers } from './orgAssessments.service.js';
 import { inDepartment } from '../../lib/departments.js';
 
@@ -65,6 +65,9 @@ async function present(vacancies) {
       id: v.id,
       title: v.title,
       description: v.description,
+      // null when the vacancy uses the default wording (defaultConsentText)
+      consentText: v.consentText ?? null,
+      defaultConsentText: DEFAULT_CONSENT,
       location: v.location,
       employmentType: v.employmentType,
       workplace: v.workplace,

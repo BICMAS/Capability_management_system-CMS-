@@ -8,7 +8,7 @@ import { validate } from '../../middleware/validate.js';
 import { AppError } from '../../utils/AppError.js';
 import { isUniqueViolation } from '../../utils/prismaErrors.js';
 import { logoUrlOf } from '../settings/settings.service.js';
-import { FEATURE, cvUpload, hashOf, emailCandidate, firstNameOf, day, today } from './common.js';
+import { FEATURE, cvUpload, hashOf, emailCandidate, firstNameOf, day, today, consentFor } from './common.js';
 import { tellRecruiters, isLate, GRACE_MS } from './applications.service.js';
 import * as cvBank from './cvBank.service.js';
 
@@ -62,7 +62,7 @@ const openWhere = (organisationId) => ({
   OR: [{ closingDate: null }, { closingDate: { gte: new Date(`${today()}T00:00:00Z`) } }],
 });
 
-const publicVacancy = (v, full) => ({
+const publicVacancy = (v, full, organisationName) => ({
   id: v.id,
   title: v.title,
   location: v.location,
@@ -72,7 +72,12 @@ const publicVacancy = (v, full) => ({
   closingDate: day(v.closingDate),
   department: v.department?.name ?? null,
   publishedAt: v.publishedAt,
-  ...(full && { description: v.description, hasAssessment: Boolean(v.assessmentId) }),
+  ...(full && {
+    description: v.description,
+    hasAssessment: Boolean(v.assessmentId),
+    // What the candidate agrees to by applying.
+    consentText: consentFor(v, organisationName),
+  }),
 });
 
 // GET /public/careers/:slug -> { organisation: { name, logoUrl, primaryColour, accentColour }, vacancies }
@@ -113,7 +118,7 @@ publicRecruitmentRouter.get(
         primaryColour: org.primaryColour,
         accentColour: org.accentColour,
       },
-      vacancy: publicVacancy(v, true),
+      vacancy: publicVacancy(v, true, org.name),
     });
   },
 );
@@ -139,7 +144,7 @@ publicRecruitmentRouter.post(
     const org = await careersOrg(req.validated.params.slug);
     const v = await prisma.vacancy.findFirst({
       where: { id: req.validated.params.id, ...openWhere(org.id) },
-      select: { id: true, title: true },
+      select: { id: true, title: true, consentText: true },
     });
     if (!v) throw new AppError(404, 'NOT_FOUND', 'This vacancy is closed or does not exist');
     if (!req.file) throw AppError.badRequest('Attach your CV');
@@ -156,6 +161,7 @@ publicRecruitmentRouter.post(
           organisationId: org.id,
           vacancyId: v.id,
           consentAt: new Date(),
+          consentText: consentFor(v, org.name),
           cv: req.file.buffer,
           cvFileName: req.file.originalname.slice(0, 200),
           cvMimeType: req.file.mimetype,
