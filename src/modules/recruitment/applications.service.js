@@ -615,7 +615,12 @@ export async function inviteToAssessment(auth, id, { assessmentId, expiresInDays
     select: { id: true },
   });
   if (pending)
-    throw new AppError(409, 'ALREADY_INVITED', 'The candidate already has an open link for this assessment');
+    throw new AppError(
+      409,
+      'ALREADY_INVITED',
+      'The candidate already has an open link for this assessment; send a new one with resend',
+      { candidateAssessmentId: pending.id },
+    );
   const { token, tokenHash } = newToken();
   const expiresAt = new Date(Date.now() + expiresInDays * DAY);
   await prisma.candidateAssessment.create({
@@ -630,6 +635,12 @@ export async function inviteToAssessment(auth, id, { assessmentId, expiresInDays
   });
   await bumpTo(id, 'assessment');
   await addNote(auth, id, 'note', `Invited to the assessment "${assessment.name}"`);
+  const link = await emailAssessmentLink(auth, a, assessment, token, expiresAt);
+  return { application: await get(auth, id), link, expiresAt };
+}
+
+/** Emails the candidate their personal assessment link and returns it. */
+async function emailAssessmentLink(auth, a, assessment, token, expiresAt) {
   const org = await prisma.organisation.findUnique({
     where: { id: auth.organisationId },
     select: { name: true },
@@ -649,8 +660,38 @@ export async function inviteToAssessment(auth, id, { assessmentId, expiresInDays
       footer: 'This link is personal to you; please do not share it.',
     },
     'assessment_invite',
-    { organisationId: auth.organisationId, applicationId: id, vacancyId: a.vacancyId },
+    { organisationId: auth.organisationId, applicationId: a.id, vacancyId: a.vacancyId },
   );
+  return link;
+}
+
+/**
+ * Emails the candidate a new link to an assessment they have not submitted, open for another
+ * `expiresInDays`. Earlier links stop working. The attempt stays as it is: a candidate who already
+ * started carries on with their answers, and the time allowed still counts from when they started.
+ */
+export async function resendAssessment(auth, id, candidateAssessmentId, { expiresInDays }) {
+  need(auth, 'recruitment.manage');
+  const a = await find(auth, id);
+  open(a);
+  const c = await prisma.candidateAssessment.findFirst({
+    where: { id: candidateAssessmentId, applicationId: id },
+    select: { id: true, submittedAt: true, assessment: { select: { name: true, durationMinutes: true } } },
+  });
+  if (!c) throw AppError.notFound('Assessment not found');
+  const submitted = () =>
+    new AppError(409, 'ALREADY_SUBMITTED', 'The candidate has already submitted this assessment');
+  if (c.submittedAt) throw submitted();
+  const { token, tokenHash } = newToken();
+  const expiresAt = new Date(Date.now() + expiresInDays * DAY);
+  // Only while it is still unsubmitted, so a submission in between is never reopened.
+  const { count } = await prisma.candidateAssessment.updateMany({
+    where: { id: c.id, submittedAt: null },
+    data: { tokenHash, expiresAt },
+  });
+  if (!count) throw submitted();
+  await addNote(auth, id, 'note', `Sent a new link to the assessment "${c.assessment.name}"`);
+  const link = await emailAssessmentLink(auth, a, c.assessment, token, expiresAt);
   return { application: await get(auth, id), link, expiresAt };
 }
 

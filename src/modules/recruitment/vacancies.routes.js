@@ -139,6 +139,8 @@ const hiringOverrideSchema = z.object({
 });
 const expiresInDays = z.number().int().min(1).max(30).default(7);
 const assessmentInvite = z.object({ assessmentId: z.uuid().optional(), expiresInDays });
+const attemptParams = idParams.extend({ assessmentId: z.uuid() });
+const resendLink = z.object({ expiresInDays });
 const writtenParams = idParams.extend({ assessmentId: z.uuid(), questionId: z.uuid() });
 const writtenMark = z.object({
   score: z.number().int().min(0).max(5),
@@ -215,6 +217,17 @@ a.post(
 a.post('/:id/assessment-invite', validate({ params: idParams, body: assessmentInvite }), async (req, res) => {
   res.status(201).json(await applications.inviteToAssessment(req.auth, req.validated.params.id, req.body));
 });
+// POST /applications/:id/assessments/:assessmentId/resend { expiresInDays? } -> { application, link, expiresAt }
+//   A new link to an assessment the candidate has not submitted; earlier links stop working.
+//   409 ALREADY_SUBMITTED once submitted. :assessmentId is assessments[].id on the application.
+a.post(
+  '/:id/assessments/:assessmentId/resend',
+  validate({ params: attemptParams, body: resendLink }),
+  async (req, res) => {
+    const { id, assessmentId } = req.validated.params;
+    res.json(await applications.resendAssessment(req.auth, id, assessmentId, req.body));
+  },
+);
 // PUT /applications/:id/assessments/:assessmentId/written/:questionId { score: 0-5, comment? } -> { application }
 //   :assessmentId is the candidate's assessment (assessments[].id on the application).
 a.put(
