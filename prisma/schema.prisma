@@ -1259,6 +1259,9 @@ model OrgAssessmentQuestion {
   competency     String
   difficulty     String
   rubric         String    @default("")
+  // Where the question came from, for review and audit (null: written by a person here):
+  // { kind: "ai", model, promptVersion, generatedAt, draftId, source } or { kind: "template", source }
+  origin         Json?
   // An approver's decision on this question while the assessment is in review: approved, returned
   // or rejected (null: not reviewed). Editing the question clears it.
   reviewDecision String?   @map("review_decision")
