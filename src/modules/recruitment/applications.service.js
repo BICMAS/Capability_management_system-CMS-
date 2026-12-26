@@ -6,6 +6,7 @@ import { has, need, actorName, newToken, emailCandidate, emailsWhere, firstNameO
 import { canViewAll, STAGES } from './vacancies.service.js';
 import { WRITTEN, WRITTEN_MAX_SCORE } from '../../lib/assessmentOptions.js';
 import { usable, versionToGive, snapshots, passMarkOf } from './assessmentVersions.js';
+import { eventsOf, logEvent, presentEvents } from './assessmentEvents.js';
 
 const CLOSED = ['hired', 'rejected', 'withdrawn'];
 const MOVABLE = ['new', 'screening', 'assessment', 'interview', 'offer'];
@@ -55,6 +56,7 @@ const listSelect = {
       title: true,
       hiringManagerUserId: true,
       createdById: true,
+      camera: true,
       assessment: { select: { passMark: true, version: true, approvedPassMark: true } },
     },
   },
@@ -249,7 +251,10 @@ export async function get(auth, id) {
     }),
     prisma.candidateInterview.findMany({ where: { applicationId: id }, orderBy: { createdAt: 'desc' } }),
   ]);
-  const taken = await asTakenByAttempt(assessments);
+  const [taken, events] = await Promise.all([
+    asTakenByAttempt(assessments),
+    eventsOf(assessments.map((c) => c.id)),
+  ]);
   return {
     ...presentRow(a),
     coverLetter: full.coverLetter,
@@ -289,6 +294,8 @@ export async function get(auth, id) {
         by: { id: x.byId ?? null, name: x.byName ?? null },
         at: x.at,
       })),
+      // What happened during the attempt, and the camera log (times only, never scored).
+      ...presentEvents(c, events, a.vacancy.camera ?? 'off'),
     })),
     interviews: interviews.map((i) => ({
       id: i.id,
@@ -731,6 +738,50 @@ export async function giveExtraTime(auth, id, candidateAssessmentId, { minutes, 
     'note',
     `Gave ${minutes} extra minute${minutes === 1 ? '' : 's'} on "${c.assessment.name}": ${reason}`,
   );
+  await logEvent(c.id, 'attempt', 'extra_time', {
+    note: `${minutes} minute${minutes === 1 ? '' : 's'}: ${reason}`,
+    byId: auth.userId,
+    byName: extraTime.at(-1).byName,
+  });
+  return { application: await get(auth, id) };
+}
+
+/**
+ * Lets the candidate take an assessment without the camera the vacancy requires (for example as a
+ * reasonable adjustment). Only while it is not submitted; once per attempt.
+ */
+export async function waiveCamera(auth, id, candidateAssessmentId, { reason }) {
+  need(auth, 'recruitment.manage');
+  const a = await find(auth, id);
+  open(a);
+  if (a.vacancy.camera !== 'required') {
+    throw new AppError(422, 'CAMERA_NOT_REQUIRED', 'This vacancy does not require the camera');
+  }
+  const c = await prisma.candidateAssessment.findFirst({
+    where: { id: candidateAssessmentId, applicationId: id },
+    select: { id: true, submittedAt: true, assessment: { select: { name: true } } },
+  });
+  if (!c) throw AppError.notFound('Assessment not found');
+  if (c.submittedAt) {
+    throw new AppError(409, 'ALREADY_SUBMITTED', 'The candidate has already submitted this assessment');
+  }
+  const waived = await prisma.candidateAssessmentEvent.findFirst({
+    where: { candidateAssessmentId: c.id, kind: 'camera', type: 'waived' },
+    select: { id: true },
+  });
+  if (waived)
+    throw new AppError(409, 'ALREADY_WAIVED', 'The candidate may already continue without the camera');
+  await prisma.candidateAssessmentEvent.create({
+    data: {
+      candidateAssessmentId: c.id,
+      kind: 'camera',
+      type: 'waived',
+      note: reason,
+      byId: auth.userId,
+      byName: await actorName(auth.userId),
+    },
+  });
+  await addNote(auth, id, 'note', `Allowed "${c.assessment.name}" without the camera: ${reason}`);
   return { application: await get(auth, id) };
 }
 
@@ -760,6 +811,7 @@ export async function resendAssessment(auth, id, candidateAssessmentId, { expire
   });
   if (!count) throw submitted();
   await addNote(auth, id, 'note', `Sent a new link to the assessment "${c.assessment.name}"`);
+  await logEvent(c.id, 'attempt', 'resent', { byId: auth.userId, byName: await actorName(auth.userId) });
   const link = await emailAssessmentLink(auth, a, c.assessment, token, expiresAt);
   return { application: await get(auth, id), link, expiresAt };
 }

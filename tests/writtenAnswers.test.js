@@ -18,6 +18,7 @@ vi.mock('../src/lib/prisma.js', () => {
       application: model(),
       applicationNote: model(),
       candidateAssessment: model(),
+      candidateAssessmentEvent: model(),
       candidateInterview: model(),
       orgAssessment: model(),
       orgAssessmentQuestion: model(),
