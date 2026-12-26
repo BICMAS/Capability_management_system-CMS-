@@ -20,6 +20,7 @@ orgAssessmentRouter.use((req, _res, next) =>
 
 const STATUSES = ['draft', 'awaiting_approval', 'returned', 'approved', 'retired'];
 const idParams = z.object({ id: z.uuid({ error: 'Invalid id' }) });
+const versionParams = idParams.extend({ version: z.coerce.number().int().min(1) });
 const questionParams = idParams.extend({ questionId: z.uuid({ error: 'Invalid question id' }) });
 const passMark = z.number().int().min(0).max(100).nullable();
 
@@ -106,6 +107,19 @@ r.post('/:id/approve', validate({ params: idParams }), async (req, res) => {
 });
 r.post('/:id/return', validate({ params: idParams, body: returnSchema }), async (req, res) => {
   res.json({ assessment: await service.decide(req.auth, req.validated.params.id, false, req.body.note) });
+});
+// POST /org-assessments/:id/revise -> { assessment }  (approved -> draft; the approved version stays in use)
+r.post('/:id/revise', validate({ params: idParams }), async (req, res) => {
+  res.json({ assessment: await service.revise(req.auth, req.validated.params.id) });
+});
+// GET /org-assessments/:id/versions -> { versions: [{ version, current, name, passMark, questionCount, approvedBy, approvedAt }] }
+r.get('/:id/versions', validate({ params: idParams }), async (req, res) => {
+  res.json({ versions: await service.versions(req.auth, req.validated.params.id) });
+});
+// GET /org-assessments/:id/versions/:version -> { version: { ...the assessment as approved, questions } }
+r.get('/:id/versions/:version', validate({ params: versionParams }), async (req, res) => {
+  const { id, version } = req.validated.params;
+  res.json({ version: await service.version(req.auth, id, version) });
 });
 r.post('/:id/retire', validate({ params: idParams }), async (req, res) => {
   res.json({ assessment: await service.retire(req.auth, req.validated.params.id) });

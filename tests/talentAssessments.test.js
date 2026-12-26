@@ -16,6 +16,7 @@ vi.mock('../src/lib/prisma.js', () => {
       user: model(),
       employee: model(),
       orgAssessment: model(),
+      orgAssessmentVersion: model(),
       talentAssessment: model(),
       talentAssessmentReport: model(),
       $transaction: vi.fn(),
@@ -324,6 +325,21 @@ describe('Taking an assessment', () => {
     });
     expect(JSON.stringify(res.body)).not.toContain('isCorrect');
     expect(prisma.talentAssessment.update.mock.calls[0][0].data).toMatchObject({ status: 'in_progress' });
+  });
+
+  it('gives the employee the version they were given, not a later revision', async () => {
+    prisma.talentAssessment.findFirst.mockResolvedValue(
+      forSubject({ orgAssessmentId: 'lib-1', orgAssessmentVersion: 1 }),
+    );
+    prisma.orgAssessmentVersion.findUnique.mockResolvedValue({
+      snapshot: { purpose: 'Version 1 purpose.', durationMinutes: 20, questions: [questions[0]] },
+    });
+    const res = await request(app).get(`/api/v1/talent/assessments/${TA}/delivery`).set(employee());
+    expect(prisma.orgAssessmentVersion.findUnique.mock.calls[0][0].where).toEqual({
+      assessmentId_version: { assessmentId: 'lib-1', version: 1 },
+    });
+    expect(res.body.assessment.objectives).toEqual(['Version 1 purpose.']);
+    expect(res.body.assessment.items.map((i) => i.item_id)).toEqual([Q1]);
   });
 
   it('is not found for anyone else', async () => {
