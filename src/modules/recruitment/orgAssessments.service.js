@@ -35,8 +35,33 @@ export function presentQuestion(q, index) {
     difficultyLabel: labelOf(DIFFICULTY_LEVELS, q.difficulty),
     rubric: q.rubric,
     options: q.options.map((o) => ({ ...o, label: o.isCorrect ? `(correct) ${o.text}` : o.text })),
+    // The approver's decision on this question in the current review (null: not reviewed).
+    review: q.reviewDecision
+      ? {
+          decision: q.reviewDecision,
+          comment: q.reviewComment,
+          reviewer: q.reviewedById ? { id: q.reviewedById, name: q.reviewedByName } : null,
+          at: q.reviewedAt,
+        }
+      : null,
   };
 }
+
+const REVIEW_DECISIONS = ['approved', 'returned', 'rejected'];
+const NO_REVIEW = {
+  reviewDecision: null,
+  reviewComment: null,
+  reviewedById: null,
+  reviewedByName: null,
+  reviewedAt: null,
+};
+
+const reviewSummary = (questions) => ({
+  ...Object.fromEntries(
+    REVIEW_DECISIONS.map((d) => [d, questions.filter((q) => q.reviewDecision === d).length]),
+  ),
+  pending: questions.filter((q) => !q.reviewDecision).length,
+});
 
 function present(a, questions) {
   return {
@@ -65,7 +90,7 @@ function present(a, questions) {
     createdAt: a.createdAt,
     updatedAt: a.updatedAt,
     questionCount: a._count?.questions ?? questions?.length ?? 0,
-    ...(questions && { questions: questions.map(presentQuestion) }),
+    ...(questions && { questions: questions.map(presentQuestion), review: reviewSummary(questions) }),
   };
 }
 
@@ -346,7 +371,12 @@ export async function updateQuestion(auth, id, questionId, { options, ...data })
   await prisma.$transaction([
     prisma.orgAssessmentQuestion.update({
       where: { id: q.id },
-      data: { ...data, ...(data.competency && { competency: competencyOf(a, data.competency) }) },
+      // A changed question needs a fresh review.
+      data: {
+        ...data,
+        ...(data.competency && { competency: competencyOf(a, data.competency) }),
+        ...NO_REVIEW,
+      },
     }),
     ...(written
       ? [prisma.orgAssessmentOption.deleteMany({ where: { questionId: q.id } })]
@@ -442,6 +472,37 @@ export async function submit(auth, id) {
   return get(auth, a.id);
 }
 
+/**
+ * An approver's decision on one question while the assessment awaits approval. Returning or
+ * rejecting a question needs a comment, and the assessment cannot then be approved until the
+ * question is changed (which clears the decision) after being returned.
+ */
+export async function reviewQuestion(auth, id, questionId, { decision, comment }) {
+  const a = await find(auth, id);
+  if (a.status !== 'awaiting_approval') {
+    throw new AppError(
+      409,
+      'NOT_AWAITING_APPROVAL',
+      'Questions are reviewed while the assessment awaits approval',
+    );
+  }
+  checkApprover(auth, a.submittedById);
+  const q = await question(a, questionId);
+  await prisma.orgAssessmentQuestion.update({
+    where: { id: q.id },
+    data: {
+      reviewDecision: decision,
+      reviewComment: comment || null,
+      reviewedById: auth.userId,
+      reviewedByName: await actorName(auth.userId),
+      reviewedAt: new Date(),
+    },
+  });
+  const all = await orderedQuestions(a.id);
+  const index = all.findIndex((x) => x.id === q.id);
+  return presentQuestion(all[index], index);
+}
+
 /** The person who submitted it (or the organisation admin) takes it back to draft before a decision. */
 export async function withdraw(auth, id) {
   need(auth, 'recruitment.manage');
@@ -473,6 +534,18 @@ export async function decide(auth, id, approve, note) {
     throw new AppError(409, 'NOT_AWAITING_APPROVAL', 'This assessment is not awaiting approval');
   }
   checkApprover(auth, a.submittedById);
+  if (approve) {
+    const blocked = await prisma.orgAssessmentQuestion.count({
+      where: { assessmentId: a.id, reviewDecision: { in: ['returned', 'rejected'] } },
+    });
+    if (blocked) {
+      throw new AppError(
+        409,
+        'QUESTIONS_NOT_APPROVED',
+        `${blocked} question${blocked === 1 ? ' is' : 's are'} returned or rejected; return the assessment instead`,
+      );
+    }
+  }
   await claim(
     'orgAssessment',
     a.id,
@@ -523,6 +596,8 @@ export async function revise(auth, id) {
     throw new AppError(409, 'NOT_APPROVED', 'Only an approved assessment can be revised');
   }
   await pinBeforeRevising(auth, a);
+  // A revision is reviewed afresh.
+  await prisma.orgAssessmentQuestion.updateMany({ where: { assessmentId: a.id }, data: NO_REVIEW });
   await claim(
     'orgAssessment',
     a.id,

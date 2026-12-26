@@ -6,6 +6,7 @@ vi.mock('../src/lib/prisma.js', () => {
     findUnique: vi.fn(),
     findFirst: vi.fn(),
     findMany: vi.fn(),
+    count: vi.fn(),
     create: vi.fn(),
     createMany: vi.fn(),
     update: vi.fn(),
@@ -18,6 +19,7 @@ vi.mock('../src/lib/prisma.js', () => {
       organisation: model(),
       orgAssessment: model(),
       orgAssessmentQuestion: model(),
+      orgAssessmentOption: model(),
       orgAssessmentVersion: model(),
       candidateAssessment: model(),
       talentAssessment: model(),
@@ -107,6 +109,7 @@ beforeEach(() => {
   prisma.orgAssessment.updateMany.mockResolvedValue({ count: 1 });
   prisma.orgAssessment.findUnique.mockResolvedValue(assessment());
   prisma.orgAssessmentQuestion.findMany.mockResolvedValue([question]);
+  prisma.orgAssessmentQuestion.count.mockResolvedValue(0);
   prisma.notification.createMany.mockResolvedValue({ count: 1 });
 });
 
@@ -325,5 +328,83 @@ describe('withdrawing an assessment from review', () => {
     prisma.orgAssessment.findFirst.mockResolvedValue(assessment({ status: 'approved', submittedById: ME }));
     const res = await request(app).post(`/api/v1/org-assessments/${A}/withdraw`).set(headers);
     expect(res.status).toBe(409);
+  });
+});
+
+describe('reviewing questions one by one', () => {
+  const review = (body, headers = signIn()) =>
+    request(app).post(`/api/v1/org-assessments/${A}/questions/${Q}/review`).set(headers).send(body);
+
+  beforeEach(() => {
+    prisma.orgAssessment.findFirst.mockResolvedValue(assessment({ status: 'awaiting_approval' }));
+    prisma.orgAssessmentQuestion.findFirst.mockResolvedValue(question);
+  });
+
+  it("records an approver's decision on one question", async () => {
+    prisma.orgAssessmentQuestion.findMany.mockResolvedValue([
+      {
+        ...question,
+        reviewDecision: 'returned',
+        reviewComment: 'Option 2 is also right',
+        reviewedById: ME,
+        reviewedByName: 'Ada Bello',
+        reviewedAt: WHEN,
+      },
+    ]);
+    const res = await review({ decision: 'returned', comment: 'Option 2 is also right' });
+    expect(res.status).toBe(200);
+    expect(prisma.orgAssessmentQuestion.update.mock.calls[0][0]).toMatchObject({
+      where: { id: Q },
+      data: { reviewDecision: 'returned', reviewComment: 'Option 2 is also right', reviewedById: ME },
+    });
+    expect(res.body.question.review).toEqual({
+      decision: 'returned',
+      comment: 'Option 2 is also right',
+      reviewer: { id: ME, name: 'Ada Bello' },
+      at: WHEN.toISOString(),
+    });
+  });
+
+  it('needs a comment to return or reject a question', async () => {
+    const res = await review({ decision: 'rejected' });
+    expect(res.status).toBe(400);
+    expect(prisma.orgAssessmentQuestion.update).not.toHaveBeenCalled();
+  });
+
+  it('is for approvers, and not on their own submission', async () => {
+    expect((await review({ decision: 'approved' }, signIn(['recruitment.manage']))).status).toBe(403);
+    prisma.orgAssessment.findFirst.mockResolvedValue(
+      assessment({ status: 'awaiting_approval', submittedById: ME }),
+    );
+    const own = await review({ decision: 'approved' });
+    expect(own.body.error.code).toBe('OWN_SUBMISSION');
+  });
+
+  it('only happens while the assessment awaits approval', async () => {
+    prisma.orgAssessment.findFirst.mockResolvedValue(assessment({ status: 'draft' }));
+    expect((await review({ decision: 'approved' })).status).toBe(409);
+  });
+
+  it('blocks approval while a question is returned or rejected', async () => {
+    prisma.orgAssessmentQuestion.count.mockResolvedValue(1);
+    const res = await request(app).post(`/api/v1/org-assessments/${A}/approve`).set(signIn());
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('QUESTIONS_NOT_APPROVED');
+    expect(prisma.orgAssessment.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('clears the decision when the question is changed', async () => {
+    prisma.orgAssessment.findFirst.mockResolvedValue(assessment({ status: 'returned' }));
+    prisma.orgAssessmentOption.count.mockResolvedValue(2);
+    const res = await request(app)
+      .patch(`/api/v1/org-assessments/${A}/questions/${Q}`)
+      .set(signIn())
+      .send({ text: 'Two clients both need proposals by Friday. What do you do first?' });
+    expect(res.status).toBe(200);
+    expect(prisma.orgAssessmentQuestion.update.mock.calls[0][0].data).toMatchObject({
+      reviewDecision: null,
+      reviewComment: null,
+      reviewedAt: null,
+    });
   });
 });
