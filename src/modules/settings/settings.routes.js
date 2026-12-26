@@ -34,6 +34,8 @@ skillRouter.put('/framework', canManage, validate({ body: frameworkSchema }), co
 skillRouter.get('/', validate({ query: listSkillsQuery }), controller.listSkills);
 // POST /skills  { name, category, description?, ref? } -> 201 { skill }
 skillRouter.post('/', canManage, validate({ body: createSkillSchema }), controller.createSkill);
+// GET /skills/duplicates -> { pairs: [{ skills: [{ id, name, status }, …], reason, score }] }
+skillRouter.get('/duplicates', controller.listDuplicates);
 // GET /skills/:id -> { skill }
 skillRouter.get('/:id', validate({ params: idParams }), controller.getSkill);
 // PATCH /skills/:id  { name?, category?, description?, ref?, levels?, status?, isActive? } -> { skill }

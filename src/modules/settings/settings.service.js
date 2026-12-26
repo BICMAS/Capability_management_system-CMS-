@@ -3,6 +3,7 @@ import { AppError } from '../../utils/AppError.js';
 import { isUniqueViolation } from '../../utils/prismaErrors.js';
 import { skillKeyOf } from '../../lib/skillKey.js';
 import { frameworkOf, SKILL_CATEGORIES } from '../../lib/levels.js';
+import { duplicatePairs } from '../../lib/skillDuplicates.js';
 
 // ---------------------------------------------------------------------------------------------
 // Skills library: /api/v1/skills
@@ -90,6 +91,22 @@ export async function listSkills(organisationId, { search, category, includeInac
     orderBy: { name: 'asc' },
   });
   return { skills: await present(organisationId, skills), categories: SKILL_CATEGORIES };
+}
+
+/** Draft and published skills that may be the same skill under two names (retired ones are left out). */
+export async function listDuplicates(organisationId) {
+  const skills = await prisma.skill.findMany({
+    where: { organisationId, status: { not: 'retired' } },
+    select: { id: true, name: true, ref: true, status: true },
+    orderBy: { name: 'asc' },
+  });
+  return {
+    pairs: duplicatePairs(skills).map(({ skills: [a, b], reason, score }) => ({
+      skills: [a, b].map(({ id, name, status }) => ({ id, name, status })),
+      reason,
+      score,
+    })),
+  };
 }
 
 async function findSkill(organisationId, id) {
