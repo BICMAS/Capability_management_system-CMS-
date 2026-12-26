@@ -4,6 +4,7 @@ import { env } from '../../config/env.js';
 import { AppError } from '../../utils/AppError.js';
 import { has, need, actorName, newToken, emailCandidate, emailsWhere, firstNameOf } from './common.js';
 import { canViewAll, STAGES } from './vacancies.service.js';
+import { WRITTEN, WRITTEN_MAX_SCORE } from '../../lib/assessmentOptions.js';
 
 const CLOSED = ['hired', 'rejected', 'withdrawn'];
 const MOVABLE = ['new', 'screening', 'assessment', 'interview', 'offer'];
@@ -158,6 +159,42 @@ export async function list(auth, { vacancyId, status, search, page, pageSize }) 
   };
 }
 
+/** A score out of 100: each question counts the same; a written mark of 5/5 counts as one correct answer. */
+export const scoreOf = (correct, writtenScores, total) =>
+  total
+    ? Math.round(
+        ((correct + Object.values(writtenScores).reduce((sum, m) => sum + m.score / WRITTEN_MAX_SCORE, 0)) /
+          total) *
+          100,
+      )
+    : 0;
+
+async function writtenQuestions(assessmentIds) {
+  if (!assessmentIds.length) return [];
+  return prisma.orgAssessmentQuestion.findMany({
+    where: { assessmentId: { in: [...new Set(assessmentIds)] }, responseType: WRITTEN },
+    select: { id: true, assessmentId: true, title: true, text: true, rubric: true },
+    orderBy: [{ position: 'asc' }, { createdAt: 'asc' }],
+  });
+}
+
+const writtenOf = (c, questions) =>
+  questions
+    .filter((q) => q.assessmentId === c.assessmentId)
+    .map((q) => ({
+      questionId: q.id,
+      title: q.title,
+      text: q.text,
+      rubric: q.rubric,
+      answer: c.answers?.[q.id] ?? null,
+      maxScore: WRITTEN_MAX_SCORE,
+      mark: c.writtenScores?.[q.id] ?? null,
+    }));
+
+// Answered written questions without a mark (unanswered ones score 0).
+const toMark = (c, questions) =>
+  questions.filter((q) => q.assessmentId === c.assessmentId && c.answers?.[q.id] && !c.writtenScores?.[q.id]);
+
 async function find(auth, id) {
   const a = await prisma.application.findFirst({ where: { id, ...visibleWhere(auth) }, select: listSelect });
   if (!a) throw AppError.notFound('Application not found');
@@ -176,6 +213,7 @@ export async function get(auth, id) {
     }),
     prisma.candidateInterview.findMany({ where: { applicationId: id }, orderBy: { createdAt: 'desc' } }),
   ]);
+  const written = await writtenQuestions(assessments.filter((c) => c.submittedAt).map((c) => c.assessmentId));
   return {
     ...presentRow(a),
     coverLetter: full.coverLetter,
@@ -202,6 +240,9 @@ export async function get(auth, id) {
       correct: c.correct,
       total: c.total,
       passed: c.score === null || c.assessment.passMark === null ? null : c.score >= c.assessment.passMark,
+      // Each written question with the candidate's answer and its mark (null until marked).
+      written: c.submittedAt ? writtenOf(c, written) : [],
+      awaitingMarking: c.submittedAt ? toMark(c, written).length : 0,
       late: isLate(c, c.assessment.durationMinutes),
     })),
     interviews: interviews.map((i) => ({
@@ -615,6 +656,62 @@ export async function inviteToInterview(auth, id, { questions, expiresInDays }) 
     { organisationId: auth.organisationId, applicationId: id, vacancyId: a.vacancyId },
   );
   return { application: await get(auth, id), link, expiresAt };
+}
+
+/**
+ * A person marks one written answer 0-5 against the question's rubric. Once every written answer
+ * is marked, the assessment's score is worked out and set on the application.
+ */
+export async function markWritten(auth, id, candidateAssessmentId, questionId, { score, comment }) {
+  need(auth, 'recruitment.manage');
+  await find(auth, id);
+  const c = await prisma.candidateAssessment.findFirst({
+    where: { id: candidateAssessmentId, applicationId: id },
+    select: {
+      id: true,
+      assessmentId: true,
+      submittedAt: true,
+      answers: true,
+      writtenScores: true,
+      correct: true,
+      total: true,
+    },
+  });
+  if (!c) throw AppError.notFound('Assessment not found');
+  if (!c.submittedAt)
+    throw new AppError(409, 'NOT_SUBMITTED', 'The candidate has not submitted this assessment yet');
+  const questions = await writtenQuestions([c.assessmentId]);
+  if (!questions.some((q) => q.id === questionId)) throw AppError.notFound('Written question not found');
+  if (!c.answers?.[questionId]) {
+    throw new AppError(422, 'NOT_ANSWERED', 'The candidate did not answer this question, so it scores 0');
+  }
+  const writtenScores = {
+    ...c.writtenScores,
+    [questionId]: {
+      score,
+      maxScore: WRITTEN_MAX_SCORE,
+      comment,
+      scoredById: auth.userId,
+      scoredByName: await actorName(auth.userId),
+      scoredAt: new Date().toISOString(),
+    },
+  };
+  const marked = { ...c, writtenScores };
+  const total = toMark(marked, questions).length
+    ? null
+    : scoreOf(c.correct ?? 0, writtenScores, c.total ?? 0);
+  // Only if nobody else marked meanwhile, so no mark is lost.
+  const done = await prisma.candidateAssessment.updateMany({
+    where: { id: c.id, writtenScores: { equals: c.writtenScores } },
+    data: { writtenScores, score: total },
+  });
+  if (!done.count)
+    throw new AppError(409, 'CHANGED', 'Someone else marked this assessment just now; reload and try again');
+  if (total !== null) {
+    await prisma.application.update({ where: { id }, data: { assessmentScore: total } });
+    await addNote(auth, id, 'note', `Written answers marked: the assessment scores ${total}%`);
+  }
+  return get(auth, id);
 }
 
 export const canManage = (auth) => has(auth, 'recruitment.manage');

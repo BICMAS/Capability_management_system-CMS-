@@ -1355,8 +1355,11 @@ model CandidateAssessment {
   expiresAt     DateTime  @map("expires_at")
   startedAt     DateTime? @map("started_at")
   submittedAt   DateTime? @map("submitted_at")
-  // { [questionId]: optionId }
+  // { [questionId]: optionId }, or the answer's text for a written question
   answers       Json      @default("{}")
+  // A person's marks for written answers: { [questionId]: { score 0-5, comment, scoredById, scoredByName, scoredAt } }
+  writtenScores Json      @default("{}") @map("written_scores")
+  // Null while written answers are waiting to be marked.
   score         Int?
   correct       Int?
   total         Int?
