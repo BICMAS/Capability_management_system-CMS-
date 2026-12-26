@@ -406,6 +406,31 @@ export async function submit(auth, id) {
   return get(auth, a.id);
 }
 
+/** The person who submitted it (or the organisation admin) takes it back to draft before a decision. */
+export async function withdraw(auth, id) {
+  need(auth, 'recruitment.manage');
+  const a = await find(auth, id);
+  if (a.status !== 'awaiting_approval') {
+    throw new AppError(409, 'NOT_AWAITING_APPROVAL', 'This assessment is not awaiting approval');
+  }
+  if (a.submittedById !== auth.userId && !auth.isOrgAdmin) {
+    throw new AppError(403, 'NOT_SUBMITTER', 'Only the person who submitted it can withdraw it');
+  }
+  await claim(
+    'orgAssessment',
+    a.id,
+    ['awaiting_approval'],
+    { status: 'draft', submittedAt: null, submittedById: null },
+    'Someone has already decided on this assessment',
+  );
+  await notify(auth.organisationId, await approvers(auth.organisationId, auth.userId), {
+    kind: 'recruitment_assessment_withdrawn',
+    title: `${await actorName(auth.userId)} withdrew "${a.name}" from approval`,
+    link: `/recruitment/assessments/${a.id}`,
+  });
+  return get(auth, a.id);
+}
+
 export async function decide(auth, id, approve, note) {
   const a = await find(auth, id);
   if (a.status !== 'awaiting_approval') {

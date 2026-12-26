@@ -289,3 +289,41 @@ describe('assessment versions', () => {
     expect(outcomeOf(application)).toBe('qualified');
   });
 });
+
+describe('withdrawing an assessment from review', () => {
+  it('lets the submitter take it back to draft, and tells the approvers', async () => {
+    const headers = signIn(['recruitment.manage']);
+    prisma.orgAssessment.findFirst.mockResolvedValue(
+      assessment({ status: 'awaiting_approval', submittedById: ME }),
+    );
+    prisma.user.findMany.mockResolvedValue([{ id: AUTHOR }]);
+    const res = await request(app).post(`/api/v1/org-assessments/${A}/withdraw`).set(headers);
+    expect(res.status).toBe(200);
+    expect(prisma.orgAssessment.updateMany.mock.calls[0][0]).toEqual({
+      where: { id: A, status: { in: ['awaiting_approval'] } },
+      data: { status: 'draft', submittedAt: null, submittedById: null },
+    });
+    expect(prisma.notification.createMany.mock.calls[0][0].data[0]).toMatchObject({
+      userId: AUTHOR,
+      kind: 'recruitment_assessment_withdrawn',
+    });
+  });
+
+  it('is only for the person who submitted it', async () => {
+    const headers = signIn(['recruitment.manage']);
+    prisma.orgAssessment.findFirst.mockResolvedValue(
+      assessment({ status: 'awaiting_approval', submittedById: AUTHOR }),
+    );
+    const res = await request(app).post(`/api/v1/org-assessments/${A}/withdraw`).set(headers);
+    expect(res.status).toBe(403);
+    expect(res.body.error.code).toBe('NOT_SUBMITTER');
+    expect(prisma.orgAssessment.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('only works while it is awaiting approval', async () => {
+    const headers = signIn(['recruitment.manage']);
+    prisma.orgAssessment.findFirst.mockResolvedValue(assessment({ status: 'approved', submittedById: ME }));
+    const res = await request(app).post(`/api/v1/org-assessments/${A}/withdraw`).set(headers);
+    expect(res.status).toBe(409);
+  });
+});

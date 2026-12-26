@@ -102,6 +102,10 @@ r.delete('/:id/questions/:questionId', validate({ params: questionParams }), asy
 r.post('/:id/submit', validate({ params: idParams }), async (req, res) => {
   res.json({ assessment: await service.submit(req.auth, req.validated.params.id) });
 });
+// POST /org-assessments/:id/withdraw -> { assessment }  (the submitter: awaiting_approval -> draft)
+r.post('/:id/withdraw', validate({ params: idParams }), async (req, res) => {
+  res.json({ assessment: await service.withdraw(req.auth, req.validated.params.id) });
+});
 r.post('/:id/approve', validate({ params: idParams }), async (req, res) => {
   res.json({ assessment: await service.decide(req.auth, req.validated.params.id, true) });
 });
