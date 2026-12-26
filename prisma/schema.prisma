@@ -59,6 +59,9 @@ model Organisation {
   microsoftTenantId   String?            @map("microsoft_tenant_id")
   // Organisation settings: branding, contact, and the profile and skill rules.
   contactEmail        String?            @map("contact_email")
+  // What the organisation does (free text, e.g. "Banking") and where it is based (ISO 3166 code, e.g. "NG").
+  industry            String?
+  country             String?
   logo                Bytes?
   logoMimeType        String?            @map("logo_mime_type")
   primaryColour       String?            @map("primary_colour")

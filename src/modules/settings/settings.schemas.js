@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { countryName } from '../../lib/countries.js';
 import { SKILL_CATEGORIES } from '../../lib/levels.js';
 import { emailField } from '../auth/auth.schemas.js';
 
@@ -86,6 +87,8 @@ const colour = z
   .transform((v) => v.toLowerCase())
   .nullable();
 
+const isCountryCode = (code) => countryName(code) !== null;
+
 export const settingsSchema = z
   .object({
     legalName: z.string().trim().min(1, 'Legal entity name is required').max(200).optional(),
@@ -94,5 +97,13 @@ export const settingsSchema = z
     accentColour: colour.optional(),
     profileVerification: z.enum(['approval_required', 'auto_publish']).optional(),
     skillAddition: z.enum(['library_or_custom', 'library_only']).optional(),
+    industry: z.string().trim().min(2, 'Name the industry').max(100).nullable().optional(),
+    country: z
+      .string()
+      .trim()
+      .toUpperCase()
+      .refine(isCountryCode, 'Use a 2-letter country code, like NG or GB')
+      .nullable()
+      .optional(),
   })
   .refine((v) => Object.values(v).some((x) => x !== undefined), 'Provide at least one setting');
