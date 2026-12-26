@@ -11,6 +11,7 @@ vi.mock('../src/lib/prisma.js', () => {
     createMany: vi.fn(),
     update: vi.fn(),
     updateMany: vi.fn(),
+    groupBy: vi.fn(),
   });
   return {
     prisma: {
@@ -84,6 +85,54 @@ describe('skills library', () => {
     expect(prisma.skill.create.mock.calls[0][0].data).toMatchObject({
       name: 'Data Modelling',
       nameKey: 'data modelling',
+    });
+  });
+});
+
+describe('skills library usage', () => {
+  const R1 = 'r1';
+  const R2 = 'r2';
+  const skill = (o) => ({
+    id: o.id,
+    name: o.name,
+    category: 'technical',
+    description: '',
+    ref: o.ref ?? null,
+    isActive: true,
+  });
+
+  it('counts the employees in the roles that use each skill, and the levels they require', async () => {
+    const headers = as();
+    prisma.skill.findMany.mockResolvedValue([
+      skill({ id: 's1', name: 'Negotiation' }),
+      skill({ id: 's2', name: 'Forecasting', ref: 'FCST' }),
+      skill({ id: 's3', name: 'Welding' }),
+    ]);
+    prisma.jobRoleSkill.findMany.mockResolvedValue([
+      { name: 'Negotiation', skillRef: null, jobRoleId: R1, requiredLevel: 3 },
+      { name: 'negotiation', skillRef: null, jobRoleId: R2, requiredLevel: 5 },
+      // the same role listing it twice counts its employees once
+      { name: 'Negotiation', skillRef: null, jobRoleId: R2, requiredLevel: null },
+      { name: 'Demand forecasting', skillRef: 'FCST', jobRoleId: R1, requiredLevel: null },
+    ]);
+    prisma.employee.groupBy.mockResolvedValue([
+      { jobRoleId: R1, _count: { _all: 4 } },
+      { jobRoleId: R2, _count: { _all: 2 } },
+    ]);
+    const res = await request(app).get('/api/v1/skills').set(headers);
+    expect(res.status).toBe(200);
+    const by = Object.fromEntries(res.body.skills.map((s) => [s.name, s]));
+    expect(by.Negotiation).toMatchObject({
+      jobRoleCount: 2,
+      employeeCount: 6,
+      requiredLevels: { min: 3, max: 5 },
+    });
+    expect(by.Forecasting).toMatchObject({ jobRoleCount: 1, employeeCount: 4, requiredLevels: null });
+    expect(by.Welding).toMatchObject({ jobRoleCount: 0, employeeCount: 0, requiredLevels: null });
+    expect(prisma.employee.groupBy.mock.calls[0][0].where).toEqual({
+      organisationId: ORG,
+      removedAt: null,
+      jobRoleId: { not: null },
     });
   });
 });

@@ -21,26 +21,47 @@ const skillSelect = {
   updatedAt: true,
 };
 
-/** Adds the skillKey (the key capability records and profiles use) and how many profiles use it. */
+/**
+ * Adds the skillKey (the key capability records and profiles use), how many job role profiles use
+ * it, how many current employees hold one of those roles, and the range of levels those profiles
+ * require (null when none sets a level).
+ */
 async function present(organisationId, skills) {
-  const profileSkills = await prisma.jobRoleSkill.findMany({
-    where: { jobRole: { organisationId, isActive: true } },
-    select: { name: true, skillRef: true, jobRoleId: true },
-  });
-  const roles = new Map();
+  const [profileSkills, staffing] = await Promise.all([
+    prisma.jobRoleSkill.findMany({
+      where: { jobRole: { organisationId, isActive: true } },
+      select: { name: true, skillRef: true, jobRoleId: true, requiredLevel: true },
+    }),
+    prisma.employee.groupBy({
+      by: ['jobRoleId'],
+      where: { organisationId, removedAt: null, jobRoleId: { not: null } },
+      _count: { _all: true },
+    }),
+  ]);
+  const employeesIn = new Map(staffing.map((g) => [g.jobRoleId, g._count._all]));
+  // skillKey -> the profile skills (role and required level) that use it
+  const uses = new Map();
   for (const s of profileSkills) {
     for (const key of new Set([skillKeyOf(s), skillKeyOf({ name: s.name })])) {
-      if (!roles.has(key)) roles.set(key, new Set());
-      roles.get(key).add(s.jobRoleId);
+      if (!uses.has(key)) uses.set(key, []);
+      uses.get(key).push(s);
     }
   }
   return skills.map((s) => {
     const skillKey = skillKeyOf({ skillRef: s.ref, name: s.name });
-    const used = new Set([
-      ...(roles.get(skillKey) ?? []),
-      ...(roles.get(skillKeyOf({ name: s.name })) ?? []),
+    const matches = new Set([
+      ...(uses.get(skillKey) ?? []),
+      ...(uses.get(skillKeyOf({ name: s.name })) ?? []),
     ]);
-    return { ...s, skillKey, jobRoleCount: used.size };
+    const roles = new Set([...matches].map((m) => m.jobRoleId));
+    const levels = [...matches].map((m) => m.requiredLevel).filter((l) => l !== null && l !== undefined);
+    return {
+      ...s,
+      skillKey,
+      jobRoleCount: roles.size,
+      employeeCount: [...roles].reduce((n, id) => n + (employeesIn.get(id) ?? 0), 0),
+      requiredLevels: levels.length ? { min: Math.min(...levels), max: Math.max(...levels) } : null,
+    };
   });
 }
 
