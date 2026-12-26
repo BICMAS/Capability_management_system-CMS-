@@ -10,6 +10,7 @@ vi.mock('../src/lib/prisma.js', () => {
     create: vi.fn(),
     createMany: vi.fn(),
     updateMany: vi.fn(),
+    update: vi.fn(),
   });
   return {
     prisma: {
@@ -300,5 +301,88 @@ describe('reading applications', () => {
     prisma.application.count.mockResolvedValue(3);
     const res = await request(app).get('/api/v1/applications').set(signIn());
     expect(res.body.applications.map((a) => a.outcome)).toEqual(['qualified', 'pending', 'not_progressed']);
+  });
+});
+
+describe('POST /applications/:id/refer (human review)', () => {
+  const asHr = () => signIn({ id: HR, permissions: ['recruitment.view', 'recruitment.manage'] });
+  const refer = (body, headers = asHr()) =>
+    request(app).post(`/api/v1/applications/${APP}/refer`).set(headers).send(body);
+  const reason = 'Strong references; the test was taken on a phone.';
+
+  it('sends a candidate below the pass mark to the Hiring Manager, who is notified', async () => {
+    const headers = asHr();
+    application({ status: 'assessment', assessmentScore: 50 });
+    prisma.application.update.mockResolvedValue({});
+    const res = await refer({ reason }, headers);
+
+    expect(res.status).toBe(200);
+    expect(prisma.application.update).toHaveBeenCalledWith({
+      where: { id: APP },
+      data: {
+        referredAt: expect.any(Date),
+        referralReason: reason,
+        referredById: HR,
+        referredByName: 'Dana Okafor',
+      },
+    });
+    expect(prisma.notification.createMany).toHaveBeenCalledWith({
+      data: [
+        expect.objectContaining({
+          userId: HM,
+          kind: 'hiring_review',
+          link: `/manager/recruitment/${VAC}/${APP}`,
+        }),
+      ],
+    });
+  });
+
+  it('refers only open candidates below the pass mark, once, and only for HR', async () => {
+    application({ status: 'assessment', assessmentScore: 80 });
+    expect((await refer({ reason })).body.error.code).toBe('NOT_BELOW_PASS_MARK');
+
+    application({ status: 'assessment', assessmentScore: 50, referredAt: WHEN });
+    expect((await refer({ reason })).body.error.code).toBe('ALREADY_REFERRED');
+
+    application({ status: 'rejected', assessmentScore: 50 });
+    expect((await refer({ reason })).body.error.code).toBe('APPLICATION_CLOSED');
+
+    application({ status: 'assessment', assessmentScore: 50 });
+    expect((await refer({ reason }, signIn())).status).toBe(403);
+    expect((await refer({ reason: 'short' })).status).toBe(400);
+    expect(prisma.application.update).not.toHaveBeenCalled();
+  });
+
+  it('shows human_review with the referral until the Hiring Manager overrides it', async () => {
+    const referred = {
+      status: 'assessment',
+      assessmentScore: 50,
+      referredAt: WHEN,
+      referralReason: reason,
+      referredById: HR,
+      referredByName: 'Priya Shah',
+    };
+    application(referred);
+    let res = await request(app).get(`/api/v1/applications/${APP}`).set(signIn());
+    expect(res.body.application).toMatchObject({
+      outcome: 'human_review',
+      referral: { reason, by: { id: HR, name: 'Priya Shah' }, at: WHEN.toISOString() },
+    });
+
+    // The Hiring Manager overrides from human review.
+    const later = new Date(WHEN.getTime() + 60_000);
+    await override({ to: 'qualified', reason: 'References outweigh the score.' });
+    expect(prisma.hiringDecision.create.mock.calls[0][0].data).toMatchObject({
+      fromOutcome: 'human_review',
+      toOutcome: 'qualified',
+    });
+    application({
+      ...referred,
+      hiringDecisions: [
+        decisionRow('override', { fromOutcome: 'human_review', toOutcome: 'qualified', createdAt: later }),
+      ],
+    });
+    res = await request(app).get(`/api/v1/applications/${APP}`).set(signIn());
+    expect(res.body.application.outcome).toBe('qualified');
   });
 });
