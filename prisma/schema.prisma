@@ -899,6 +899,12 @@ model PersonalEvidence {
   kind           EvidenceKind
   notes          String       @default("")
   workDate       DateTime?    @map("work_date") @db.Date
+  // The line manager's review: accepted or needs_more (null: not reviewed yet).
+  reviewStatus   String?      @map("review_status")
+  reviewNote     String?      @map("review_note")
+  reviewedById   String?      @map("reviewed_by_id") @db.Uuid
+  reviewedByName String?      @map("reviewed_by_name")
+  reviewedAt     DateTime?    @map("reviewed_at")
   createdAt      DateTime     @default(now()) @map("created_at")
 
   organisation Organisation           @relation(fields: [organisationId], references: [id], onDelete: Restrict)

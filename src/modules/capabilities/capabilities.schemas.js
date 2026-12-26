@@ -2,6 +2,24 @@ import { z } from 'zod';
 import { MAX_LEVEL, MIN_LEVEL } from '../../lib/skillKey.js';
 
 export const memberParams = z.object({ employeeId: z.uuid({ error: 'Invalid employee id' }) });
+export const memberEvidenceParams = memberParams.extend({
+  evidenceId: z.uuid({ error: 'Invalid evidence id' }),
+});
+export const memberEvidenceFileParams = memberEvidenceParams.extend({
+  fileId: z.uuid({ error: 'Invalid file id' }),
+});
+export const memberEvidenceQuery = z.object({
+  status: z.enum(['unreviewed', 'accepted', 'needs_more']).optional(),
+});
+export const evidenceReviewSchema = z
+  .object({
+    status: z.enum(['accepted', 'needs_more']),
+    note: z.string().trim().max(2000).default(''),
+  })
+  .refine((v) => v.status === 'accepted' || v.note.length >= 3, {
+    path: ['note'],
+    message: 'Say what more is needed',
+  });
 
 const skillKeyField = z.string().trim().min(1).max(300);
 const levelField = z

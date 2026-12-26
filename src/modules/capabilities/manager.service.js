@@ -5,6 +5,8 @@
 import { prisma } from '../../lib/prisma.js';
 import { AppError } from '../../utils/AppError.js';
 import { employeeForUser, recordLevels, teamSkillGaps, withCapabilities } from './capabilities.service.js';
+import { evidenceInclude, presentEvidence } from '../growth/growth.service.js';
+import { notify } from '../../lib/notify.js';
 
 const memberSelect = {
   id: true,
@@ -243,6 +245,66 @@ export async function verifyMemberCapabilities(auth, employeeId, decisions) {
     verifiedById: auth.userId,
   });
   return getMemberCapabilities(auth, employeeId);
+}
+
+/** A report's own evidence (from their growth page), newest first, with any review. */
+export async function getMemberEvidence(auth, employeeId, { status }) {
+  const employee = await directReport(auth, employeeId);
+  const evidence = await prisma.personalEvidence.findMany({
+    where: {
+      employeeId: employee.id,
+      ...(status === 'unreviewed' && { reviewStatus: null }),
+      ...(status && status !== 'unreviewed' && { reviewStatus: status }),
+    },
+    include: evidenceInclude,
+    orderBy: { createdAt: 'desc' },
+  });
+  const filesAt = `/api/v1/manager/team/members/${employee.id}/evidence`;
+  return evidence.map((e) => presentEvidence(e, filesAt));
+}
+
+/** The manager accepts a report's evidence, or asks for more; the report is told. */
+export async function reviewMemberEvidence(auth, employeeId, evidenceId, { status, note }) {
+  const employee = await directReport(auth, employeeId);
+  const found = await prisma.personalEvidence.findFirst({
+    where: { id: evidenceId, employeeId: employee.id },
+    select: { id: true, title: true },
+  });
+  if (!found) throw AppError.notFound('Evidence not found');
+  const manager = await managerOf(auth);
+  const updated = await prisma.personalEvidence.update({
+    where: { id: found.id },
+    data: {
+      reviewStatus: status,
+      reviewNote: note || null,
+      reviewedById: auth.userId,
+      reviewedByName: manager.fullName,
+      reviewedAt: new Date(),
+    },
+    include: evidenceInclude,
+  });
+  const user = await prisma.employee.findUnique({ where: { id: employee.id }, select: { userId: true } });
+  await notify(auth.organisationId, [user?.userId], {
+    kind: status === 'accepted' ? 'evidence_accepted' : 'evidence_needs_more',
+    title:
+      status === 'accepted'
+        ? `${manager.fullName} accepted your evidence "${found.title}"`
+        : `${manager.fullName} asked for more on your evidence "${found.title}"`,
+    body: note || null,
+    link: '/growth',
+  });
+  return presentEvidence(updated, `/api/v1/manager/team/members/${employee.id}/evidence`);
+}
+
+/** A file from a report's evidence. */
+export async function memberEvidenceFile(auth, employeeId, evidenceId, fileId) {
+  const employee = await directReport(auth, employeeId);
+  const file = await prisma.personalEvidenceFile.findFirst({
+    where: { id: fileId, evidenceId, evidence: { employeeId: employee.id } },
+    select: { fileName: true, mimeType: true, data: true },
+  });
+  if (!file) throw AppError.notFound('File not found');
+  return file;
 }
 
 function csvCell(value) {
