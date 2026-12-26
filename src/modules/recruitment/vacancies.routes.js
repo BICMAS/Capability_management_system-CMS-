@@ -139,6 +139,11 @@ const hiringOverrideSchema = z.object({
 });
 const expiresInDays = z.number().int().min(1).max(30).default(7);
 const assessmentInvite = z.object({ assessmentId: z.uuid().optional(), expiresInDays });
+const writtenParams = idParams.extend({ assessmentId: z.uuid(), questionId: z.uuid() });
+const writtenMark = z.object({
+  score: z.number().int().min(0).max(5),
+  comment: z.string().trim().max(2000).default(''),
+});
 const interviewInvite = z.object({
   questions: z
     .array(z.string().trim().min(10, 'Each question needs at least 10 characters').max(1000))
@@ -210,6 +215,18 @@ a.post(
 a.post('/:id/assessment-invite', validate({ params: idParams, body: assessmentInvite }), async (req, res) => {
   res.status(201).json(await applications.inviteToAssessment(req.auth, req.validated.params.id, req.body));
 });
+// PUT /applications/:id/assessments/:assessmentId/written/:questionId { score: 0-5, comment? } -> { application }
+//   :assessmentId is the candidate's assessment (assessments[].id on the application).
+a.put(
+  '/:id/assessments/:assessmentId/written/:questionId',
+  validate({ params: writtenParams, body: writtenMark }),
+  async (req, res) => {
+    const { id, assessmentId, questionId } = req.validated.params;
+    res.json({
+      application: await applications.markWritten(req.auth, id, assessmentId, questionId, req.body),
+    });
+  },
+);
 a.post('/:id/interview-invite', validate({ params: idParams, body: interviewInvite }), async (req, res) => {
   res.status(201).json(await applications.inviteToInterview(req.auth, req.validated.params.id, req.body));
 });

@@ -7,8 +7,10 @@ import {
   PROFICIENCY_LEVELS,
   RESPONSE_TYPES,
   DIFFICULTY_LEVELS,
+  WRITTEN,
 } from '../../lib/assessmentOptions.js';
 import { questionCode } from '../assessmentTemplates/questions.service.js';
+import { checkSavedQuestion } from '../assessmentTemplates/questions.schemas.js';
 import { has, need, actorName, claim } from './common.js';
 
 const labelOf = (list, value) => list.find((o) => o.value === value)?.label ?? value;
@@ -290,23 +292,29 @@ export async function updateQuestion(auth, id, questionId, { options, ...data })
   need(auth, 'recruitment.manage');
   const a = await editable(auth, id);
   const q = await question(a, questionId);
-  if ((data.responseType ?? q.responseType) === 'TRUE_FALSE' && !options) {
-    const n = await prisma.orgAssessmentOption.count({ where: { questionId } });
-    if (n !== 2) throw AppError.badRequest('True / false questions have exactly 2 options');
-  }
+  const responseType = data.responseType ?? q.responseType;
+  // A written question has no options, so changing a question to written removes them.
+  const written = responseType === WRITTEN;
+  checkSavedQuestion({
+    responseType,
+    rubric: data.rubric ?? q.rubric,
+    optionCount: options?.length ?? (await prisma.orgAssessmentOption.count({ where: { questionId } })),
+  });
   await prisma.$transaction([
     prisma.orgAssessmentQuestion.update({
       where: { id: q.id },
       data: { ...data, ...(data.competency && { competency: competencyOf(a, data.competency) }) },
     }),
-    ...(options
-      ? [
-          prisma.orgAssessmentOption.deleteMany({ where: { questionId: q.id } }),
-          prisma.orgAssessmentOption.createMany({
-            data: optionRows(options).map((o) => ({ ...o, questionId: q.id })),
-          }),
-        ]
-      : []),
+    ...(written
+      ? [prisma.orgAssessmentOption.deleteMany({ where: { questionId: q.id } })]
+      : options
+        ? [
+            prisma.orgAssessmentOption.deleteMany({ where: { questionId: q.id } }),
+            prisma.orgAssessmentOption.createMany({
+              data: optionRows(options).map((o) => ({ ...o, questionId: q.id })),
+            }),
+          ]
+        : []),
   ]);
   const all = await orderedQuestions(a.id);
   const index = all.findIndex((x) => x.id === q.id);

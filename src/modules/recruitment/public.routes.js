@@ -9,7 +9,8 @@ import { AppError } from '../../utils/AppError.js';
 import { isUniqueViolation } from '../../utils/prismaErrors.js';
 import { logoUrlOf } from '../settings/settings.service.js';
 import { FEATURE, cvUpload, hashOf, emailCandidate, firstNameOf, day, today, consentFor } from './common.js';
-import { tellRecruiters, isLate, GRACE_MS } from './applications.service.js';
+import { tellRecruiters, isLate, GRACE_MS, scoreOf } from './applications.service.js';
+import { WRITTEN } from '../../lib/assessmentOptions.js';
 import * as cvBank from './cvBank.service.js';
 
 // Public candidate pages (no sign-in): the careers page and applying, and the token links in
@@ -306,9 +307,11 @@ publicRecruitmentRouter.post(
   },
 );
 
-const answersSchema = z.object({ answers: z.record(z.uuid(), z.uuid()).default({}) });
+// The chosen option's id, or the answer's text for a written question.
+const answersSchema = z.object({ answers: z.record(z.uuid(), z.string().trim().max(10000)).default({}) });
 
-// POST /public/assessments/:token/submit { answers: { [questionId]: optionId } } -> { submitted: true }
+// POST /public/assessments/:token/submit { answers: { [questionId]: optionId or written text } } -> { submitted: true }
+// With written answers, the score waits until a person has marked them.
 publicRecruitmentRouter.post(
   '/assessments/:token/submit',
   writes,
@@ -324,31 +327,41 @@ publicRecruitmentRouter.post(
     }
     const questions = await prisma.orgAssessmentQuestion.findMany({
       where: { assessmentId: c.assessmentId },
-      select: { id: true, options: { select: { id: true, isCorrect: true } } },
+      select: { id: true, responseType: true, options: { select: { id: true, isCorrect: true } } },
     });
     const answers = {};
     let correct = 0;
+    let toMark = 0;
     for (const q of questions) {
-      const chosen = req.body.answers[q.id];
-      if (!chosen) continue;
-      const option = q.options.find((o) => o.id === chosen);
+      const given = req.body.answers[q.id];
+      if (!given) continue;
+      answers[q.id] = given;
+      if (q.responseType === WRITTEN) {
+        toMark += 1;
+        continue;
+      }
+      const option = q.options.find((o) => o.id === given);
       if (!option) throw AppError.badRequest('One of the answers is not an option of its question');
-      answers[q.id] = chosen;
       if (option.isCorrect) correct += 1;
     }
     const total = questions.length;
-    const score = total ? Math.round((correct / total) * 100) : 0;
+    // Unanswered written questions score 0; answered ones wait for a person to mark them.
+    const score = toMark ? null : scoreOf(correct, {}, total);
     const done = await prisma.candidateAssessment.updateMany({
       where: { id: c.id, submittedAt: null },
       data: { submittedAt: new Date(), answers, correct, total, score },
     });
     if (!done.count)
       throw new AppError(409, 'ALREADY_SUBMITTED', 'You have already completed this assessment');
-    await prisma.application.update({ where: { id: c.application.id }, data: { assessmentScore: score } });
+    if (score !== null) {
+      await prisma.application.update({ where: { id: c.application.id }, data: { assessmentScore: score } });
+    }
     const late = isLate({ startedAt: c.startedAt, submittedAt: new Date() }, c.assessment.durationMinutes);
+    const result =
+      score === null ? `${toMark} written answer${toMark === 1 ? '' : 's'} to mark` : `${score}%`;
     await tellRecruiters(c.application.organisationId, c.application.vacancyId, {
       kind: 'candidate_assessment_completed',
-      title: `${c.application.fullName} completed "${c.assessment.name}": ${score}%${late ? ' (late)' : ''}`,
+      title: `${c.application.fullName} completed "${c.assessment.name}": ${result}${late ? ' (late)' : ''}`,
       link: `/recruitment/applications/${c.application.id}`,
     });
     res.json({ submitted: true });

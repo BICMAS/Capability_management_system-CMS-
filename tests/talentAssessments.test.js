@@ -346,6 +346,63 @@ describe('Taking an assessment', () => {
     expect(res.body.error.details).toEqual({ missing: ['Refunds'] });
   });
 
+  describe('with a written question', () => {
+    const Q3 = 'f0000000-0000-4000-8000-000000000003';
+    const writtenQ = {
+      id: Q3,
+      title: 'A hard call',
+      text: 'Describe a difficult customer call and what you did.',
+      responseType: 'WRITTEN',
+      competency: 'Customer focus',
+      rubric: 'Names the problem, the action and the result.',
+      options: [],
+    };
+    const assessor = () => as({ permissions: ['assessments.view'] });
+    const withWritten = (o) =>
+      forSubject({
+        orgAssessment: { purpose: '', durationMinutes: 30, questions: [...questions, writtenQ] },
+        ...o,
+      });
+
+    it('delivers it as a scenario item with no options', async () => {
+      prisma.talentAssessment.findFirst.mockResolvedValue(withWritten());
+      const res = await request(app).get(`/api/v1/talent/assessments/${TA}/delivery`).set(employee());
+      expect(res.body.assessment.items[2]).toMatchObject({ item_id: Q3, type: 'scenario', options: null });
+    });
+
+    it('needs written text for it', async () => {
+      prisma.talentAssessment.findFirst.mockResolvedValue(withWritten({ status: 'in_progress' }));
+      const answered = [
+        { item_id: Q1, selected_option_key: O2 },
+        { item_id: Q2, selected_option_key: O3 },
+      ];
+      const missing = await request(app)
+        .post(`/api/v1/talent/assessments/${TA}/responses`)
+        .set(employee())
+        .send({ responses: [...answered, { item_id: Q3, response_text: '  ' }] });
+      expect(missing.status).toBe(422);
+      expect(missing.body.error.details).toEqual({ missing: ['A hard call'] });
+      const done = await request(app)
+        .post(`/api/v1/talent/assessments/${TA}/responses`)
+        .set(employee())
+        .send({ responses: [...answered, { item_id: Q3, response_text: 'I listened first.' }] });
+      expect(done.status).toBe(200);
+    });
+
+    it('gives the AI service its rubric and no options (BE-068)', async () => {
+      prisma.talentAssessment.findFirst.mockResolvedValue({
+        rubric,
+        orgAssessment: { questions: [writtenQ] },
+      });
+      const res = await request(app).get(`/api/ai/v1/talent/assessments/${TA}/items`).set(assessor());
+      expect(res.body.items[0]).toMatchObject({
+        type: 'scenario',
+        options: null,
+        rubric: 'Names the problem, the action and the result.',
+      });
+    });
+  });
+
   it('refuses an option from another question', async () => {
     prisma.talentAssessment.findFirst.mockResolvedValue(forSubject({ status: 'in_progress' }));
     const res = await request(app)
@@ -485,6 +542,7 @@ describe('What the AI service reads', () => {
     prisma.talentAssessment.findFirst.mockResolvedValue({
       submittedAt: new Date('2026-12-21T09:00:00Z'),
       responses: { [Q1]: { optionId: O2, text: 'Urgent first', rating: null } },
+      orgAssessment: { questions: [{ id: Q1, responseType: 'SITUATIONAL_JUDGEMENT' }] },
     });
     const res = await request(app).get(`/api/ai/v1/talent/assessments/${TA}/responses`).set(assessor());
     expect(res.body).toEqual({

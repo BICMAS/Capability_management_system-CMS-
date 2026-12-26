@@ -36,12 +36,20 @@ export const PROFICIENCY_LEVELS = options([
 
 export const values = (list) => list.map((o) => o.value);
 
-/** How a candidate answers a question. Every type is answered by picking one option. */
+/**
+ * How a candidate answers a question. Written questions are answered in the person's own words and
+ * marked by a person against the question's rubric; every other type is answered by picking one option.
+ */
 export const RESPONSE_TYPES = options([
   ['SITUATIONAL_JUDGEMENT', 'Situational judgement'],
   ['MULTIPLE_CHOICE', 'Multiple choice'],
   ['TRUE_FALSE', 'True / false'],
+  ['WRITTEN', 'Written response'],
 ]);
+
+export const WRITTEN = 'WRITTEN';
+/** A written answer is marked 0 to this, and counts as one question's worth of the score. */
+export const WRITTEN_MAX_SCORE = 5;
 
 export const DIFFICULTY_LEVELS = options([
   ['BASIC', 'Basic'],

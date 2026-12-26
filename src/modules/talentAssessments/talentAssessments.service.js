@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { prisma } from '../../lib/prisma.js';
 import { skillKeyOf } from '../../lib/skillKey.js';
 import { AppError } from '../../utils/AppError.js';
+import { WRITTEN } from '../../lib/assessmentOptions.js';
 import { isAgreed, profileVersion } from '../ai/ai.mappers.js';
 
 /**
@@ -310,6 +311,7 @@ const questionsSelect = {
     text: true,
     responseType: true,
     competency: true,
+    rubric: true,
     options: { orderBy: { position: 'asc' }, select: { id: true, text: true, isCorrect: true } },
   },
 };
@@ -332,9 +334,12 @@ async function forSubject(auth, id) {
   return assessment;
 }
 
+// A question answered by picking an option is a situational-judgement item; a written question is
+// answered in the person's own words, as a scenario item with no options.
+const itemType = (q) => (q.responseType === WRITTEN ? 'scenario' : 'situational_judgement');
+
 /**
- * BE-069: the questions without the answer key. Every library question is answered by picking one
- * option, so each item is a situational-judgement item. Opening it the first time starts it.
+ * BE-069: the questions without the answer key. Opening it the first time starts it.
  */
 export async function delivery(auth, id) {
   const assessment = await forSubject(auth, id);
@@ -359,11 +364,12 @@ export async function delivery(auth, id) {
       due_at: iso(assessment.dueAt),
       items: questions.map((q) => ({
         item_id: q.id,
-        type: 'situational_judgement',
+        type: itemType(q),
         title: q.title,
         stem: q.text,
         competency: q.competency,
-        options: q.options.map((o) => ({ option_key: o.id, text: o.text })),
+        options:
+          q.responseType === WRITTEN ? null : q.options.map((o) => ({ option_key: o.id, text: o.text })),
         rating_scale: null,
         estimated_minutes: minutes,
       })),
@@ -371,7 +377,7 @@ export async function delivery(auth, id) {
   };
 }
 
-/** BE-073: the employee's answers, all at once. Every question needs one of its options. */
+/** BE-073: the employee's answers, all at once. Every question needs one of its options, or written text. */
 export async function submit(auth, id, { responses }) {
   const assessment = await forSubject(auth, id);
   if (!OPEN.includes(assessment.status)) {
@@ -392,7 +398,9 @@ export async function submit(auth, id, { responses }) {
       rating: r.rating ?? null,
     };
   }
-  const missing = [...questions.values()].filter((q) => !answers[q.id]?.optionId).map((q) => q.title);
+  const missing = [...questions.values()]
+    .filter((q) => (q.responseType === WRITTEN ? !answers[q.id]?.text : !answers[q.id]?.optionId))
+    .map((q) => q.title);
   if (missing.length) {
     throw new AppError(422, 'RESPONSES_INCOMPLETE', 'Answer every question before submitting', { missing });
   }
@@ -454,13 +462,18 @@ export async function forAi(auth, id) {
 
 /** BE-061: the submitted responses (none until the employee submits). */
 export async function responsesForAi(auth, id) {
-  const a = await forAssessor(auth, id, { responses: true, submittedAt: true });
+  const a = await forAssessor(auth, id, {
+    responses: true,
+    submittedAt: true,
+    orgAssessment: { select: { questions: { select: { id: true, responseType: true } } } },
+  });
   if (!a.submittedAt) return { items: [], next_cursor: null };
+  const types = new Map(a.orgAssessment.questions.map((q) => [q.id, itemType(q)]));
   return {
     items: Object.entries(a.responses).map(([questionId, r]) => ({
       item_id: questionId,
       library_item_id: questionId,
-      item_type: 'situational_judgement',
+      item_type: types.get(questionId) ?? 'situational_judgement',
       response_text: r.text,
       file_ids: [],
       submitted_at: iso(a.submittedAt),
@@ -473,8 +486,9 @@ export async function responsesForAi(auth, id) {
 }
 
 /**
- * BE-068: the questions with the answer key. A correct option scores 5 and the others 1. A
- * question's competency is matched to a rubric skill by name, for its skill and target level.
+ * BE-068: the questions with the answer key. A correct option scores 5 and the others 1; a written
+ * question has no options and its rubric is the marking guide. A question's competency is matched to
+ * a rubric skill by name, for its skill and target level.
  */
 export async function itemsForAi(auth, id) {
   const a = await forAssessor(auth, id, {
@@ -487,19 +501,24 @@ export async function itemsForAi(auth, id) {
       const skill = skills.get(q.competency.trim().toLowerCase());
       return {
         library_item_id: q.id,
-        type: 'situational_judgement',
+        type: itemType(q),
         title: q.title,
         stem: q.text,
         skill_ids: skill ? [skill.skillKey] : [],
         target_level: skill?.requiredLevel ?? null,
         expected_indicator_ids: [],
-        options: q.options.map((o) => ({
-          option_key: o.id,
-          text: o.text,
-          score: o.isCorrect ? 5 : 1,
-          indicator_ids: [],
-        })),
+        options:
+          q.responseType === WRITTEN
+            ? null
+            : q.options.map((o) => ({
+                option_key: o.id,
+                text: o.text,
+                score: o.isCorrect ? 5 : 1,
+                indicator_ids: [],
+              })),
+        // Marking bands need a level each; a written question's rubric is free text.
         marking_guide: [],
+        ...(q.responseType === WRITTEN && { rubric: q.rubric }),
         respondent: 'subject',
       };
     }),
