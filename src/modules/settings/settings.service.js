@@ -4,6 +4,7 @@ import { isUniqueViolation } from '../../utils/prismaErrors.js';
 import { skillKeyOf } from '../../lib/skillKey.js';
 import { frameworkOf, SKILL_CATEGORIES } from '../../lib/levels.js';
 import { duplicatePairs } from '../../lib/skillDuplicates.js';
+import { countryName } from '../../lib/countries.js';
 
 // ---------------------------------------------------------------------------------------------
 // Skills library: /api/v1/skills
@@ -195,6 +196,8 @@ const settingsSelect = {
   accentColour: true,
   profileVerification: true,
   skillAddition: true,
+  industry: true,
+  country: true,
   updatedAt: true,
 };
 
@@ -213,6 +216,9 @@ function presentSettings(org) {
     accentColour: org.accentColour,
     profileVerification: org.profileVerification,
     skillAddition: org.skillAddition,
+    industry: org.industry,
+    country: org.country,
+    countryName: countryName(org.country),
   };
 }
 

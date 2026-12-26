@@ -2,6 +2,7 @@ import { prisma } from '../../lib/prisma.js';
 import { AppError } from '../../utils/AppError.js';
 import { isUniqueViolation } from '../../utils/prismaErrors.js';
 import { departmentTree, MAX_DEPARTMENT_DEPTH } from '../../lib/departments.js';
+import { countryName } from '../../lib/countries.js';
 
 /**
  * How each job role status counts on the structure screens: the chart's three bars and the
@@ -111,7 +112,11 @@ function toPublicDepartment(department, stats, tree, allStats) {
 
 /** The organisation structure overview (HR Admin dashboard). */
 export async function getOverview(organisationId) {
-  const [departments, stats, workforce, alignedEmployees] = await Promise.all([
+  const [organisation, departments, stats, workforce, alignedEmployees] = await Promise.all([
+    prisma.organisation.findUnique({
+      where: { id: organisationId },
+      select: { name: true, industry: true, country: true },
+    }),
     prisma.department.findMany({
       where: { organisationId },
       select: { id: true, name: true, shortName: true },
@@ -130,6 +135,12 @@ export async function getOverview(organisationId) {
 
   return {
     generatedAt: new Date().toISOString(),
+    organisation: {
+      name: organisation?.name ?? null,
+      industry: organisation?.industry ?? null,
+      country: organisation?.country ?? null,
+      countryName: countryName(organisation?.country),
+    },
     totals: {
       departments: departments.length,
       roles,
