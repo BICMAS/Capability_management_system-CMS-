@@ -305,13 +305,14 @@ model JobRole {
   createdAt            DateTime      @default(now()) @map("created_at")
   updatedAt            DateTime      @updatedAt @map("updated_at")
 
-  organisation Organisation            @relation(fields: [organisationId], references: [id], onDelete: Restrict)
-  department   Department              @relation(fields: [departmentId], references: [id], onDelete: Restrict)
-  employees    Employee[]
-  skills       JobRoleSkill[]
-  assessments  Assessment[]
-  versions     JobRoleProfileVersion[]
-  vacancies    Vacancy[]
+  organisation   Organisation            @relation(fields: [organisationId], references: [id], onDelete: Restrict)
+  department     Department              @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  employees      Employee[]
+  skills         JobRoleSkill[]
+  assessments    Assessment[]
+  versions       JobRoleProfileVersion[]
+  vacancies      Vacancy[]
+  orgAssessments OrgAssessmentRole[]
 
   @@unique([departmentId, title])
   @@index([organisationId, status])
@@ -1178,9 +1179,24 @@ model OrgAssessment {
   candidates         CandidateAssessment[]
   talent             TalentAssessment[]
   versions           OrgAssessmentVersion[]
+  roles              OrgAssessmentRole[]
 
   @@index([organisationId, status])
   @@map("org_assessments")
+}
+
+/// The job roles an organisation assessment is for.
+model OrgAssessmentRole {
+  assessmentId String   @map("assessment_id") @db.Uuid
+  jobRoleId    String   @map("job_role_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  assessment OrgAssessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  jobRole    JobRole       @relation(fields: [jobRoleId], references: [id], onDelete: Cascade)
+
+  @@id([assessmentId, jobRoleId])
+  @@index([jobRoleId])
+  @@map("org_assessment_roles")
 }
 
 /// What an organisation assessment was when it was approved: kept so results stay scored against
