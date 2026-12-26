@@ -155,6 +155,7 @@ model User {
   passwordTokens       PasswordSetupToken[]
   revokedTokens        RevokedToken[]
   mfaChallenges        MfaChallenge[]
+  mfaBackupCodes       MfaBackupCode[]
   notifications        Notification[]
   // The employee record this sign-in account belongs to, if any.
   employee             Employee?
@@ -222,6 +223,21 @@ model MfaChallenge {
 
   @@index([userId])
   @@map("mfa_challenges")
+}
+
+/// Single-use codes for signing in when the emailed code can't be received. Stored only as hashes;
+/// making new codes replaces the old ones.
+model MfaBackupCode {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  codeHash  String    @map("code_hash")
+  usedAt    DateTime? @map("used_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("mfa_backup_codes")
 }
 
 // Authenticated API requests made by a tenant's users, counted per UTC hour.

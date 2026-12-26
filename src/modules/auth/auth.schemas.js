@@ -23,12 +23,28 @@ export const forgotPasswordSchema = z.object({ email: emailField });
 
 export const logoutSchema = z.object({ everywhere: z.boolean().optional() }).default({});
 
-export const mfaVerifySchema = z.object({
-  mfaToken: z.string({ error: 'mfaToken is required' }).min(1).max(200),
-  code: z
-    .string({ error: 'Enter the code' })
-    .trim()
-    .regex(/^\d{6}$/, 'The code is 6 digits'),
+export const mfaVerifySchema = z
+  .object({
+    mfaToken: z.string({ error: 'mfaToken is required' }).min(1).max(200),
+    code: z
+      .string()
+      .trim()
+      .regex(/^\d{6}$/, 'The code is 6 digits')
+      .optional(),
+    // One of the user's backup codes, instead of the emailed code. Spaces and dashes are ignored.
+    backupCode: z
+      .string()
+      .transform((v) => v.replace(/[\s-]/g, '').toUpperCase())
+      .refine((v) => /^[A-Z0-9]{12}$/.test(v), 'A backup code is 12 letters and numbers')
+      .optional(),
+  })
+  .refine((v) => Boolean(v.code) !== Boolean(v.backupCode), {
+    path: ['code'],
+    message: 'Enter the code (or one backup code)',
+  });
+
+export const backupCodesSchema = z.object({
+  password: z.string({ error: 'Enter your password' }).min(1).max(200),
 });
 
 export const mfaResendSchema = z.object({
