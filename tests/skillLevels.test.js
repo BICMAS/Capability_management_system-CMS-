@@ -179,3 +179,32 @@ describe('draft, published and retired skills', () => {
     expect(res.body.skills[0].status).toBe('draft');
   });
 });
+
+describe('GET /skills/duplicates', () => {
+  it('pairs likely duplicates among draft and published skills', async () => {
+    const headers = as([]);
+    prisma.skill.findMany.mockResolvedValue([
+      { id: 'a', name: 'Communication', ref: null, status: 'published' },
+      { id: 'b', name: 'Communications', ref: null, status: 'draft' },
+      { id: 'c', name: 'Welding', ref: null, status: 'published' },
+    ]);
+    const res = await request(app).get('/api/v1/skills/duplicates').set(headers);
+    expect(res.status).toBe(200);
+    expect(prisma.skill.findMany.mock.calls[0][0].where).toEqual({
+      organisationId: ORG,
+      status: { not: 'retired' },
+    });
+    expect(res.body).toEqual({
+      pairs: [
+        {
+          skills: [
+            { id: 'a', name: 'Communication', status: 'published' },
+            { id: 'b', name: 'Communications', status: 'draft' },
+          ],
+          reason: 'same_words',
+          score: 0.95,
+        },
+      ],
+    });
+  });
+});
