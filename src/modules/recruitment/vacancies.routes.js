@@ -147,6 +147,11 @@ const extraTime = z.object({
 });
 const cameraWaiver = z.object({ reason: z.string().trim().min(3, 'Give a reason').max(500) });
 const writtenParams = idParams.extend({ assessmentId: z.uuid(), questionId: z.uuid() });
+// Interview questions are numbered q1..q10.
+const interviewAnswerParams = idParams.extend({
+  interviewId: z.uuid(),
+  questionId: z.string().regex(/^q\d{1,2}$/, 'Invalid question id'),
+});
 const writtenMark = z.object({
   score: z.number().int().min(0).max(5),
   comment: z.string().trim().max(2000).default(''),
@@ -264,6 +269,19 @@ a.put(
     const { id, assessmentId, questionId } = req.validated.params;
     res.json({
       application: await applications.markWritten(req.auth, id, assessmentId, questionId, req.body),
+    });
+  },
+);
+// PUT /applications/:id/interviews/:interviewId/answers/:questionId { score: 0-5, comment? } -> { application }
+//   Marks a submitted interview answer. interviews[].score (0-100) and passed (against the vacancy's
+//   interview pass mark) wait until every answered question is marked.
+a.put(
+  '/:id/interviews/:interviewId/answers/:questionId',
+  validate({ params: interviewAnswerParams, body: writtenMark }),
+  async (req, res) => {
+    const { id, interviewId, questionId } = req.validated.params;
+    res.json({
+      application: await applications.markInterviewAnswer(req.auth, id, interviewId, questionId, req.body),
     });
   },
 );
