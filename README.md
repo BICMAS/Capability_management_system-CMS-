@@ -537,6 +537,10 @@ Permissions: `recruitment.view` (see everything), `recruitment.manage` (create a
 - `PUT /applications/:id/cv-analysis { result, roleTitle }`: anyone who can see the application, hiring managers included. Keeps the latest. Applications in the list and the detail carry `cvAnalysis: { result, roleTitle, analysedAt, analysedBy: { id, name } }` or `null`.
 - `PUT /cv-bank/:id/fit-checks/:vacancyId { result, roleTitle }`: `recruitment.manage`, for a vacancy of the organisation (`404` otherwise). Keeps the latest per vacancy. CV bank entries carry `fitChecks: [{ vacancy: { id, title }, result, roleTitle, analysedAt, analysedBy }]`, newest first; a vacancy's are deleted with it.
 
+**Candidate email log.** Every email BCMS sends a candidate is logged: who it went to, the subject, the kind (`application_received`, `assessment_invite`, `interview_invite`, `decision`, `hiring_decision`, `cv_bank_added`, `cv_bank_invite`), whether it was `sent` or `failed`, and when. The body is not kept, because its links are personal. Entries go when their application, vacancy or CV bank entry is deleted.
+
+- `GET /applications/:id/emails`, `GET /vacancies/:id/emails` and `GET /cv-bank/:id/emails` answer `{ emails: [{ id, to, subject, kind, status, sentAt, applicationId }] }`, newest first (up to 500), to anyone who can see that record.
+
 ### Video avatar: `/api/v1/avatar`
 
 `POST /avatar/sessions { purpose: "coach", coach?: "female" | "male" }` checks the `ai_coaching` feature and the person's monthly minutes (`AVATAR_MONTHLY_MINUTES`), then returns a short-lived token from the provider in `AVATAR_PROVIDER`, with `provider` saying which one:

@@ -2,7 +2,7 @@ import { prisma } from '../../lib/prisma.js';
 import { notify } from '../../lib/notify.js';
 import { env } from '../../config/env.js';
 import { AppError } from '../../utils/AppError.js';
-import { has, need, actorName, newToken, emailCandidate, firstNameOf } from './common.js';
+import { has, need, actorName, newToken, emailCandidate, emailsWhere, firstNameOf } from './common.js';
 import { canViewAll, STAGES } from './vacancies.service.js';
 
 const CLOSED = ['hired', 'rejected', 'withdrawn'];
@@ -214,6 +214,12 @@ export async function get(auth, id) {
   };
 }
 
+/** The emails sent to the candidate about this application, newest first. */
+export async function emails(auth, id) {
+  await find(auth, id);
+  return emailsWhere({ applicationId: id });
+}
+
 export async function cv(auth, id) {
   await find(auth, id);
   const a = await prisma.application.findUnique({
@@ -329,6 +335,7 @@ export async function decision(auth, id, { decision: outcome, note: text, notify
             ],
           },
       'decision',
+      { organisationId: auth.organisationId, applicationId: id, vacancyId: a.vacancyId },
     );
   }
   const hired = await prisma.application.count({ where: { vacancyId: a.vacancyId, status: 'hired' } });
@@ -483,6 +490,7 @@ export async function hiringDecision(auth, id, { decision, note: text, notifyCan
             ],
           },
       'hiring_decision',
+      { organisationId: auth.organisationId, applicationId: id, vacancyId: a.vacancyId },
     );
   }
   return { application: await get(auth, id) };
@@ -562,6 +570,7 @@ export async function inviteToAssessment(auth, id, { assessmentId, expiresInDays
       footer: 'This link is personal to you; please do not share it.',
     },
     'assessment_invite',
+    { organisationId: auth.organisationId, applicationId: id, vacancyId: a.vacancyId },
   );
   return { application: await get(auth, id), link, expiresAt };
 }
@@ -602,6 +611,7 @@ export async function inviteToInterview(auth, id, { questions, expiresInDays }) 
       footer: 'This link is personal to you; please do not share it.',
     },
     'interview_invite',
+    { organisationId: auth.organisationId, applicationId: id, vacancyId: a.vacancyId },
   );
   return { application: await get(auth, id), link, expiresAt };
 }

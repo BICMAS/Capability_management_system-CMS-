@@ -55,10 +55,47 @@ export async function actorName(userId) {
 export const firstNameOf = (fullName) => String(fullName).trim().split(/\s+/)[0];
 
 /** Sends a candidate email in the background; failures are logged, never thrown. */
-export function emailCandidate(to, message, kind) {
-  sendMail({ to, ...simpleEmail(message) }).catch((err) =>
-    logger.error({ err, kind }, 'Failed to send candidate email'),
-  );
+/**
+ * Emails a candidate without holding up the request, and logs it for HR (to, subject, kind and
+ * whether it was sent; not the body, whose links are personal). `about` names what it concerns:
+ * { organisationId, applicationId?, vacancyId?, cvBankEntryId? }.
+ */
+export function emailCandidate(to, message, kind, about) {
+  const log = async (status) => {
+    try {
+      await prisma.candidateEmail.create({ data: { ...about, to, subject: message.subject, kind, status } });
+    } catch (err) {
+      logger.error({ err, kind }, 'Failed to log a candidate email');
+    }
+  };
+  return Promise.resolve()
+    .then(() => sendMail({ to, ...simpleEmail(message) }))
+    .then(
+      () => log('sent'),
+      (err) => {
+        logger.error({ err, kind }, 'Failed to send candidate email');
+        return log('failed');
+      },
+    );
+}
+
+/** The emails sent about one application, vacancy or CV bank entry, newest first. */
+export async function emailsWhere(where) {
+  const emails = await prisma.candidateEmail.findMany({
+    where,
+    select: {
+      id: true,
+      to: true,
+      subject: true,
+      kind: true,
+      status: true,
+      sentAt: true,
+      applicationId: true,
+    },
+    orderBy: { sentAt: 'desc' },
+    take: 500,
+  });
+  return { emails };
 }
 
 // CVs: PDF or Word, up to 5 MB.

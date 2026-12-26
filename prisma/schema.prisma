@@ -99,6 +99,7 @@ model Organisation {
   vacancies         Vacancy[]
   applications      Application[]
   cvBank            CvBankEntry[]
+  candidateEmails   CandidateEmail[]
   talentAssessments TalentAssessment[]
   developmentPlans  DevelopmentPlan[]
 
@@ -1245,6 +1246,7 @@ model Vacancy {
   assessment      OrgAssessment?   @relation(fields: [assessmentId], references: [id], onDelete: SetNull)
   applications    Application[]
   cvBankFitChecks CvBankFitCheck[]
+  candidateEmails CandidateEmail[]
 
   @@index([organisationId, status])
   @@map("vacancies")
@@ -1286,6 +1288,7 @@ model Application {
   assessments     CandidateAssessment[]
   interviews      CandidateInterview[]
   hiringDecisions HiringDecision[]
+  emails          CandidateEmail[]
 
   @@unique([vacancyId, email])
   @@index([organisationId, status])
@@ -1397,6 +1400,7 @@ model CvBankEntry {
 
   organisation Organisation     @relation(fields: [organisationId], references: [id], onDelete: Cascade)
   fitChecks    CvBankFitCheck[]
+  emails       CandidateEmail[]
 
   @@unique([organisationId, email])
   @@index([consentUntil])
@@ -1473,4 +1477,30 @@ model TalentAssessmentReport {
 
   @@index([talentAssessmentId])
   @@map("talent_assessment_reports")
+}
+
+/// An email BCMS sent a candidate (the log HR sees). The body is not kept: links in it are personal.
+model CandidateEmail {
+  id             String   @id @default(uuid()) @db.Uuid
+  organisationId String   @map("organisation_id") @db.Uuid
+  applicationId  String?  @map("application_id") @db.Uuid
+  vacancyId      String?  @map("vacancy_id") @db.Uuid
+  cvBankEntryId  String?  @map("cv_bank_entry_id") @db.Uuid
+  to             String
+  subject        String
+  // application_received, assessment_invite, interview_invite, decision, hiring_decision, cv_bank_added or cv_bank_invite
+  kind           String
+  // sent, or failed when the mail server refused it
+  status         String
+  sentAt         DateTime @default(now()) @map("sent_at")
+
+  organisation Organisation @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  application  Application? @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  vacancy      Vacancy?     @relation(fields: [vacancyId], references: [id], onDelete: Cascade)
+  cvBankEntry  CvBankEntry? @relation(fields: [cvBankEntryId], references: [id], onDelete: Cascade)
+
+  @@index([applicationId, sentAt])
+  @@index([vacancyId, sentAt])
+  @@index([cvBankEntryId, sentAt])
+  @@map("candidate_emails")
 }

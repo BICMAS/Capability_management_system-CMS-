@@ -182,6 +182,7 @@ publicRecruitmentRouter.post(
         ],
       },
       'application_received',
+      { organisationId: org.id, applicationId: application.id, vacancyId: v.id },
     );
     await tellRecruiters(org.id, v.id, {
       kind: 'application_received',
