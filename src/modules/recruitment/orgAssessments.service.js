@@ -12,6 +12,7 @@ import {
 import { questionCode } from '../assessmentTemplates/questions.service.js';
 import { checkSavedQuestion } from '../assessmentTemplates/questions.schemas.js';
 import { has, need, actorName, claim } from './common.js';
+import { usable, saveVersion, pinBeforeRevising } from './assessmentVersions.js';
 
 const labelOf = (list, value) => list.find((o) => o.value === value)?.label ?? value;
 const EDITABLE = ['draft', 'returned'];
@@ -52,6 +53,9 @@ function present(a, questions) {
     competencies: a.competencies,
     passMark: a.passMark,
     status: a.status,
+    // The latest approved version (0: never approved); while revising, that version stays in use.
+    version: a.version,
+    revising: a.version > 0 && a.status !== 'approved' && a.status !== 'retired',
     returnNote: a.returnNote,
     sourceTemplateId: a.sourceTemplateId,
     submittedAt: a.submittedAt,
@@ -232,6 +236,9 @@ export async function remove(auth, id) {
   const a = await find(auth, id);
   if (a.status !== 'draft') {
     throw new AppError(409, 'NOT_DRAFT', 'Only drafts can be deleted; retire an approved assessment instead');
+  }
+  if (a.version > 0) {
+    throw new AppError(409, 'HAS_VERSIONS', 'This assessment has approved versions; retire it instead');
   }
   await prisma.orgAssessment.delete({ where: { id: a.id } });
 }
@@ -417,6 +424,14 @@ export async function decide(auth, id, approve, note) {
     },
     'Someone else has already decided',
   );
+  if (approve) {
+    await saveVersion(auth, a.id, a.version + 1);
+    await prisma.orgAssessment.update({
+      where: { id: a.id },
+      data: { version: a.version + 1, approvedPassMark: a.passMark },
+      select: { id: true },
+    });
+  }
   if (a.submittedById) {
     await notify(auth.organisationId, [a.submittedById], {
       kind: approve ? 'recruitment_assessment_approved' : 'recruitment_assessment_returned',
@@ -427,13 +442,70 @@ export async function decide(auth, id, approve, note) {
   return get(auth, a.id);
 }
 
+/** Approved assessments, including one being revised: nobody can be given it after this. */
 export async function retire(auth, id) {
   need(auth, 'recruitment.manage');
   const a = await find(auth, id);
-  if (a.status !== 'approved')
-    throw new AppError(409, 'NOT_APPROVED', 'Only approved assessments can be retired');
-  await claim('orgAssessment', a.id, ['approved'], { status: 'retired' }, 'Already retired');
+  if (!usable(a)) throw new AppError(409, 'NOT_APPROVED', 'Only approved assessments can be retired');
+  await claim('orgAssessment', a.id, [a.status], { status: 'retired' }, 'Already retired');
   return get(auth, a.id);
+}
+
+/**
+ * Takes an approved assessment back to draft to change it. The latest approved version stays in use
+ * for vacancies, invitations and employees until the revision is approved as the next version.
+ */
+export async function revise(auth, id) {
+  need(auth, 'recruitment.manage');
+  const a = await find(auth, id);
+  if (a.status !== 'approved') {
+    throw new AppError(409, 'NOT_APPROVED', 'Only an approved assessment can be revised');
+  }
+  await pinBeforeRevising(auth, a);
+  await claim(
+    'orgAssessment',
+    a.id,
+    ['approved'],
+    { status: 'draft', returnNote: null, submittedAt: null, submittedById: null },
+    'Someone else has already changed this assessment',
+  );
+  return get(auth, a.id);
+}
+
+/** The approved versions, newest first. */
+export async function versions(auth, id) {
+  const a = await find(auth, id);
+  const rows = await prisma.orgAssessmentVersion.findMany({
+    where: { assessmentId: a.id },
+    orderBy: { version: 'desc' },
+  });
+  return rows.map((v) => ({
+    version: v.version,
+    current: v.version === a.version && a.status !== 'retired',
+    name: v.snapshot.name,
+    passMark: v.snapshot.passMark,
+    questionCount: v.snapshot.questions.length,
+    approvedBy: v.approvedById ? { id: v.approvedById, name: v.approvedByName } : null,
+    approvedAt: v.approvedAt,
+  }));
+}
+
+/** One approved version in full, with its questions and answer key. */
+export async function version(auth, id, number) {
+  const a = await find(auth, id);
+  const v = await prisma.orgAssessmentVersion.findUnique({
+    where: { assessmentId_version: { assessmentId: a.id, version: number } },
+  });
+  if (!v) throw AppError.notFound('Version not found');
+  const { questions, ...fields } = v.snapshot;
+  return {
+    version: v.version,
+    current: v.version === a.version && a.status !== 'retired',
+    ...fields,
+    questions: questions.map(presentQuestion),
+    approvedBy: v.approvedById ? { id: v.approvedById, name: v.approvedByName } : null,
+    approvedAt: v.approvedAt,
+  };
 }
 
 export const canView = (auth) => has(auth, 'recruitment.view') || has(auth, 'recruitment.manage');

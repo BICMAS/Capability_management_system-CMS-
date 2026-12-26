@@ -19,6 +19,7 @@ vi.mock('../src/lib/prisma.js', () => {
       applicationNote: model(),
       candidateAssessment: model(),
       candidateInterview: model(),
+      orgAssessment: model(),
       orgAssessmentQuestion: model(),
       vacancy: model(),
       notification: model(),
@@ -128,6 +129,7 @@ describe('candidate written answers', () => {
       { id: CHOICE, responseType: 'MULTIPLE_CHOICE', options: [{ id: RIGHT, isCorrect: true }] },
       { id: WRITTEN_Q, responseType: 'WRITTEN', options: [] },
     ]);
+    prisma.orgAssessment.findUnique.mockResolvedValue({ name: 'Screening', durationMinutes: 20 });
     prisma.vacancy.findUnique.mockResolvedValue({ hiringManagerUserId: null, createdById: HR });
     const res = await request(app)
       .post(`/api/v1/public/assessments/${'x'.repeat(43)}/submit`)

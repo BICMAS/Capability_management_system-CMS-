@@ -5,6 +5,7 @@ import { AppError } from '../../utils/AppError.js';
 import { has, need, actorName, newToken, emailCandidate, emailsWhere, firstNameOf } from './common.js';
 import { canViewAll, STAGES } from './vacancies.service.js';
 import { WRITTEN, WRITTEN_MAX_SCORE } from '../../lib/assessmentOptions.js';
+import { usable, versionToGive, snapshots, passMarkOf } from './assessmentVersions.js';
 
 const CLOSED = ['hired', 'rejected', 'withdrawn'];
 const MOVABLE = ['new', 'screening', 'assessment', 'interview', 'offer'];
@@ -46,7 +47,7 @@ const listSelect = {
       title: true,
       hiringManagerUserId: true,
       createdById: true,
-      assessment: { select: { passMark: true } },
+      assessment: { select: { passMark: true, version: true, approvedPassMark: true } },
     },
   },
   hiringDecisions: {
@@ -86,7 +87,7 @@ export function outcomeOf(a) {
   const override = a.hiringDecisions.findLast((d) => d.decision === 'override');
   if (a.referredAt && !(override && override.createdAt > a.referredAt)) return 'human_review';
   if (override) return override.toOutcome;
-  const passMark = a.vacancy.assessment?.passMark;
+  const passMark = passMarkOf(a.vacancy.assessment);
   if (a.assessmentScore !== null) {
     return passMark === null || passMark === undefined || a.assessmentScore >= passMark
       ? 'qualified'
@@ -96,7 +97,7 @@ export function outcomeOf(a) {
 }
 
 function presentRow(a) {
-  const passMark = a.vacancy.assessment?.passMark;
+  const passMark = passMarkOf(a.vacancy.assessment);
   return {
     id: a.id,
     vacancy: { id: a.vacancy.id, title: a.vacancy.title },
@@ -169,31 +170,58 @@ export const scoreOf = (correct, writtenScores, total) =>
       )
     : 0;
 
-async function writtenQuestions(assessmentIds) {
-  if (!assessmentIds.length) return [];
-  return prisma.orgAssessmentQuestion.findMany({
-    where: { assessmentId: { in: [...new Set(assessmentIds)] }, responseType: WRITTEN },
-    select: { id: true, assessmentId: true, title: true, text: true, rubric: true },
-    orderBy: [{ position: 'asc' }, { createdAt: 'asc' }],
-  });
+/**
+ * Each submitted attempt's written questions and pass mark, from the version the candidate was given
+ * (or the live assessment for attempts from before versions were kept). Keyed by attempt id.
+ */
+async function asTakenByAttempt(attempts) {
+  const done = attempts.filter((c) => c.submittedAt);
+  const pinned = await snapshots(
+    done.map((c) => ({ assessmentId: c.assessmentId, version: c.assessmentVersion })),
+  );
+  const liveIds = [...new Set(done.filter((c) => !c.assessmentVersion).map((c) => c.assessmentId))];
+  const live = liveIds.length
+    ? await prisma.orgAssessmentQuestion.findMany({
+        where: { assessmentId: { in: liveIds }, responseType: WRITTEN },
+        select: { id: true, assessmentId: true, title: true, text: true, rubric: true },
+        orderBy: [{ position: 'asc' }, { createdAt: 'asc' }],
+      })
+    : [];
+  return new Map(
+    done.map((c) => {
+      const snapshot = c.assessmentVersion && pinned.get(`${c.assessmentId}:${c.assessmentVersion}`);
+      return [
+        c.id,
+        snapshot
+          ? {
+              written: snapshot.questions.filter((q) => q.responseType === WRITTEN),
+              passMark: snapshot.passMark,
+            }
+          : {
+              written: live.filter((q) => q.assessmentId === c.assessmentId),
+              passMark: c.assessment?.passMark,
+            },
+      ];
+    }),
+  );
 }
 
+const passedOf = (score, passMark) =>
+  score === null || passMark === null || passMark === undefined ? null : score >= passMark;
+
 const writtenOf = (c, questions) =>
-  questions
-    .filter((q) => q.assessmentId === c.assessmentId)
-    .map((q) => ({
-      questionId: q.id,
-      title: q.title,
-      text: q.text,
-      rubric: q.rubric,
-      answer: c.answers?.[q.id] ?? null,
-      maxScore: WRITTEN_MAX_SCORE,
-      mark: c.writtenScores?.[q.id] ?? null,
-    }));
+  questions.map((q) => ({
+    questionId: q.id,
+    title: q.title,
+    text: q.text,
+    rubric: q.rubric,
+    answer: c.answers?.[q.id] ?? null,
+    maxScore: WRITTEN_MAX_SCORE,
+    mark: c.writtenScores?.[q.id] ?? null,
+  }));
 
 // Answered written questions without a mark (unanswered ones score 0).
-const toMark = (c, questions) =>
-  questions.filter((q) => q.assessmentId === c.assessmentId && c.answers?.[q.id] && !c.writtenScores?.[q.id]);
+const toMark = (c, questions) => questions.filter((q) => c.answers?.[q.id] && !c.writtenScores?.[q.id]);
 
 async function find(auth, id) {
   const a = await prisma.application.findFirst({ where: { id, ...visibleWhere(auth) }, select: listSelect });
@@ -213,7 +241,7 @@ export async function get(auth, id) {
     }),
     prisma.candidateInterview.findMany({ where: { applicationId: id }, orderBy: { createdAt: 'desc' } }),
   ]);
-  const written = await writtenQuestions(assessments.filter((c) => c.submittedAt).map((c) => c.assessmentId));
+  const taken = await asTakenByAttempt(assessments);
   return {
     ...presentRow(a),
     coverLetter: full.coverLetter,
@@ -239,10 +267,12 @@ export async function get(auth, id) {
       score: c.score,
       correct: c.correct,
       total: c.total,
-      passed: c.score === null || c.assessment.passMark === null ? null : c.score >= c.assessment.passMark,
+      // The version the candidate was given (null: from before versions were kept).
+      version: c.assessmentVersion ?? null,
+      passed: passedOf(c.score, taken.get(c.id)?.passMark ?? c.assessment.passMark),
       // Each written question with the candidate's answer and its mark (null until marked).
-      written: c.submittedAt ? writtenOf(c, written) : [],
-      awaitingMarking: c.submittedAt ? toMark(c, written).length : 0,
+      written: c.submittedAt ? writtenOf(c, taken.get(c.id).written) : [],
+      awaitingMarking: c.submittedAt ? toMark(c, taken.get(c.id).written).length : 0,
       late: isLate(c, c.assessment.durationMinutes),
     })),
     interviews: interviews.map((i) => ({
@@ -575,9 +605,9 @@ export async function inviteToAssessment(auth, id, { assessmentId, expiresInDays
   if (!chosen) throw new AppError(422, 'NO_ASSESSMENT', 'The vacancy has no assessment; choose one');
   const assessment = await prisma.orgAssessment.findFirst({
     where: { id: chosen, organisationId: auth.organisationId },
-    select: { id: true, name: true, status: true, durationMinutes: true },
+    select: { id: true, name: true, status: true, version: true, durationMinutes: true },
   });
-  if (!assessment || assessment.status !== 'approved') {
+  if (!assessment || !usable(assessment)) {
     throw new AppError(422, 'ASSESSMENT_NOT_APPROVED', 'Choose an approved recruitment assessment');
   }
   const pending = await prisma.candidateAssessment.findFirst({
@@ -589,7 +619,14 @@ export async function inviteToAssessment(auth, id, { assessmentId, expiresInDays
   const { token, tokenHash } = newToken();
   const expiresAt = new Date(Date.now() + expiresInDays * DAY);
   await prisma.candidateAssessment.create({
-    data: { applicationId: id, assessmentId: chosen, tokenHash, expiresAt },
+    // The candidate keeps the latest approved version even if the assessment is revised later.
+    data: {
+      applicationId: id,
+      assessmentId: chosen,
+      assessmentVersion: versionToGive(assessment),
+      tokenHash,
+      expiresAt,
+    },
   });
   await bumpTo(id, 'assessment');
   await addNote(auth, id, 'note', `Invited to the assessment "${assessment.name}"`);
@@ -670,6 +707,7 @@ export async function markWritten(auth, id, candidateAssessmentId, questionId, {
     select: {
       id: true,
       assessmentId: true,
+      assessmentVersion: true,
       submittedAt: true,
       answers: true,
       writtenScores: true,
@@ -680,7 +718,7 @@ export async function markWritten(auth, id, candidateAssessmentId, questionId, {
   if (!c) throw AppError.notFound('Assessment not found');
   if (!c.submittedAt)
     throw new AppError(409, 'NOT_SUBMITTED', 'The candidate has not submitted this assessment yet');
-  const questions = await writtenQuestions([c.assessmentId]);
+  const questions = (await asTakenByAttempt([c])).get(c.id).written;
   if (!questions.some((q) => q.id === questionId)) throw AppError.notFound('Written question not found');
   if (!c.answers?.[questionId]) {
     throw new AppError(422, 'NOT_ANSWERED', 'The candidate did not answer this question, so it scores 0');

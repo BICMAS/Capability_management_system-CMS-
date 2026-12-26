@@ -4,6 +4,7 @@ import { prisma } from '../../lib/prisma.js';
 import { skillKeyOf } from '../../lib/skillKey.js';
 import { AppError } from '../../utils/AppError.js';
 import { WRITTEN } from '../../lib/assessmentOptions.js';
+import { usable, versionToGive, asGiven } from '../recruitment/assessmentVersions.js';
 import { isAgreed, profileVersion } from '../ai/ai.mappers.js';
 
 /**
@@ -115,10 +116,10 @@ export async function assign(auth, { orgAssessmentId, employeeIds, type, dueAt, 
   const organisationId = auth.organisationId;
   const instrument = await prisma.orgAssessment.findFirst({
     where: { id: orgAssessmentId, organisationId },
-    select: { id: true, name: true, status: true, _count: { select: { questions: true } } },
+    select: { id: true, name: true, status: true, version: true, _count: { select: { questions: true } } },
   });
   if (!instrument) throw notFound();
-  if (instrument.status !== 'approved') {
+  if (!usable(instrument)) {
     throw new AppError(
       422,
       'ASSESSMENT_NOT_APPROVED',
@@ -176,6 +177,8 @@ export async function assign(auth, { orgAssessmentId, employeeIds, type, dueAt, 
             data: {
               organisationId,
               orgAssessmentId,
+              // The employee keeps this version even if the assessment is revised later.
+              orgAssessmentVersion: versionToGive(instrument),
               employeeId: id,
               jobRoleId: employee.jobRole.id,
               roleProfileVersion: profileVersion(employee.jobRole),
@@ -214,10 +217,25 @@ async function forAssessor(auth, id, select) {
   if (!canView(auth)) throw notFound();
   const assessment = await prisma.talentAssessment.findFirst({
     where: { id, organisationId: auth.organisationId },
-    select,
+    select: select.orgAssessment ? { ...select, orgAssessmentId: true, orgAssessmentVersion: true } : select,
   });
   if (!assessment) throw notFound();
-  return assessment;
+  return asTaken(assessment);
+}
+
+/** The library assessment as the employee was given it: its saved version's questions, purpose and time. */
+async function asTaken(a) {
+  if (!a.orgAssessmentVersion || !a.orgAssessment) return a;
+  const given = await asGiven(a.orgAssessmentId, a.orgAssessmentVersion);
+  return {
+    ...a,
+    orgAssessment: {
+      ...a.orgAssessment,
+      purpose: given.purpose,
+      durationMinutes: given.durationMinutes,
+      questions: given.questions,
+    },
+  };
 }
 
 /** BE-063: an assessor confirms a score for one rubric row. Every row scored makes it "reviewed". */
@@ -327,11 +345,13 @@ async function forSubject(auth, id) {
       status: true,
       dueAt: true,
       startedAt: true,
+      orgAssessmentId: true,
+      orgAssessmentVersion: true,
       orgAssessment: { select: { purpose: true, durationMinutes: true, questions: questionsSelect } },
     },
   });
   if (!assessment) throw notFound();
-  return assessment;
+  return asTaken(assessment);
 }
 
 // A question answered by picking an option is a situational-judgement item; a written question is

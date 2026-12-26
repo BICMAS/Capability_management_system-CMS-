@@ -103,13 +103,14 @@ describe('public careers pages', () => {
         vacancy: { title: 'Engineer', organisation: { name: 'Acme' } },
       },
     });
+    prisma.orgAssessment.findUnique.mockResolvedValue({ name: 'Screening', durationMinutes: 20 });
     prisma.orgAssessmentQuestion.findMany.mockResolvedValue([
       {
         id: 'q1',
         title: 'T',
         text: 'Text',
         responseType: 'MULTIPLE_CHOICE',
-        options: [{ id: 'o1', text: 'A' }],
+        options: [{ id: 'o1', text: 'A', isCorrect: true }],
       },
     ]);
     const res = await request(app).get(`/api/v1/public/assessments/${token}`);
@@ -117,8 +118,8 @@ describe('public careers pages', () => {
     expect(prisma.candidateAssessment.findUnique).toHaveBeenCalledWith(
       expect.objectContaining({ where: { tokenHash: hashOf(token) } }),
     );
-    const optionQuery = prisma.orgAssessmentQuestion.findMany.mock.calls[0][0].include.options.select;
-    expect(optionQuery).toEqual({ id: true, text: true });
+    expect(res.body.questions[0].options).toEqual([{ id: 'o1', text: 'A' }]);
+    expect(JSON.stringify(res.body)).not.toContain('isCorrect');
   });
 });
 

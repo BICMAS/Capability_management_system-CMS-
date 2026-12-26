@@ -4,6 +4,7 @@ import { env } from '../../config/env.js';
 import { AppError } from '../../utils/AppError.js';
 import { has, need, actorName, claim, day, today, toDate, emailsWhere, DEFAULT_CONSENT } from './common.js';
 import { checkApprover, approvers } from './orgAssessments.service.js';
+import { usable } from './assessmentVersions.js';
 import { inDepartment } from '../../lib/departments.js';
 
 export const STAGES = [
@@ -33,8 +34,10 @@ export const publicUrlOf = (slug, id) => `${env.APP_URL}/careers/${slug}/vacanci
 const include = {
   jobRole: { select: { id: true, title: true } },
   department: { select: { id: true, name: true } },
-  assessment: { select: { id: true, name: true, status: true, durationMinutes: true, passMark: true } },
-  interviewQuestionSet: { select: { id: true, name: true, status: true } },
+  assessment: {
+    select: { id: true, name: true, status: true, version: true, durationMinutes: true, passMark: true },
+  },
+  interviewQuestionSet: { select: { id: true, name: true, status: true, version: true } },
   organisation: { select: { slug: true } },
 };
 
@@ -172,18 +175,18 @@ async function checkLinks(auth, data) {
   if (data.assessmentId) {
     const a = await prisma.orgAssessment.findFirst({
       where: { id: data.assessmentId, organisationId: org },
-      select: { status: true },
+      select: { status: true, version: true },
     });
-    if (!a || a.status !== 'approved') {
+    if (!a || !usable(a)) {
       throw new AppError(422, 'ASSESSMENT_NOT_APPROVED', 'Choose an approved recruitment assessment');
     }
   }
   if (data.interview?.questionSetId) {
     const a = await prisma.orgAssessment.findFirst({
       where: { id: data.interview.questionSetId, organisationId: org },
-      select: { status: true },
+      select: { status: true, version: true },
     });
-    if (!a || a.status !== 'approved') {
+    if (!a || !usable(a)) {
       throw new AppError(
         422,
         'QUESTION_SET_NOT_APPROVED',
@@ -284,7 +287,7 @@ export async function submit(auth, id) {
       fields: missing,
     });
   }
-  if (v.assessment && v.assessment.status !== 'approved') {
+  if (v.assessment && !usable(v.assessment)) {
     throw new AppError(422, 'ASSESSMENT_NOT_APPROVED', 'The linked assessment is no longer approved');
   }
   if (v.interviewEnabled) {
@@ -298,7 +301,7 @@ export async function submit(auth, id) {
         },
       );
     }
-    if (v.interviewQuestionSet.status !== 'approved') {
+    if (!usable(v.interviewQuestionSet)) {
       throw new AppError(422, 'QUESTION_SET_NOT_APPROVED', 'The interview questions are no longer approved');
     }
   }

@@ -11,6 +11,7 @@ import { logoUrlOf } from '../settings/settings.service.js';
 import { FEATURE, cvUpload, hashOf, emailCandidate, firstNameOf, day, today, consentFor } from './common.js';
 import { tellRecruiters, isLate, GRACE_MS, scoreOf } from './applications.service.js';
 import { WRITTEN } from '../../lib/assessmentOptions.js';
+import { asGiven } from './assessmentVersions.js';
 import * as cvBank from './cvBank.service.js';
 
 // Public candidate pages (no sign-in): the careers page and applying, and the token links in
@@ -223,7 +224,18 @@ async function candidateAssessment(token) {
     },
   });
   if (!c) throw new AppError(404, 'NOT_FOUND', 'This link is not valid');
-  return c;
+  if (!c.assessmentVersion) return c;
+  // The version the candidate was given, even if the assessment has been revised since.
+  const given = await asGiven(c.assessmentId, c.assessmentVersion);
+  return {
+    ...c,
+    assessment: {
+      ...c.assessment,
+      name: given.name,
+      purpose: given.purpose,
+      durationMinutes: given.durationMinutes,
+    },
+  };
 }
 
 const endsAtOf = (c) =>
@@ -237,20 +249,16 @@ const stateOf = (c) =>
         ? 'in_progress'
         : 'not_started';
 
-async function candidateQuestions(assessmentId) {
-  const qs = await prisma.orgAssessmentQuestion.findMany({
-    where: { assessmentId },
-    include: { options: { select: { id: true, text: true }, orderBy: { position: 'asc' } } },
-    orderBy: [{ position: 'asc' }, { createdAt: 'asc' }],
-  });
+async function candidateQuestions(c) {
+  const { questions } = await asGiven(c.assessmentId, c.assessmentVersion);
   // The correct answer is never sent to the candidate.
-  return qs.map((q, i) => ({
+  return questions.map((q, i) => ({
     id: q.id,
     number: i + 1,
     title: q.title,
     text: q.text,
     responseType: q.responseType,
-    options: q.options,
+    options: q.options.map((o) => ({ id: o.id, text: o.text })),
   }));
 }
 
@@ -281,7 +289,7 @@ publicRecruitmentRouter.get(
   async (req, res) => {
     const c = await candidateAssessment(req.validated.params.token);
     const showQuestions = stateOf(c) === 'in_progress';
-    res.json(assessmentView(c, showQuestions ? await candidateQuestions(c.assessmentId) : undefined));
+    res.json(assessmentView(c, showQuestions ? await candidateQuestions(c) : undefined));
   },
 );
 
@@ -303,7 +311,7 @@ publicRecruitmentRouter.post(
       });
     }
     const fresh = await candidateAssessment(req.validated.params.token);
-    res.json(assessmentView(fresh, await candidateQuestions(c.assessmentId)));
+    res.json(assessmentView(fresh, await candidateQuestions(c)));
   },
 );
 
@@ -325,10 +333,7 @@ publicRecruitmentRouter.post(
     if (c.expiresAt <= new Date() && Date.now() > endsAtOf(c).getTime() + GRACE_MS) {
       throw new AppError(410, 'LINK_EXPIRED', 'This link has expired');
     }
-    const questions = await prisma.orgAssessmentQuestion.findMany({
-      where: { assessmentId: c.assessmentId },
-      select: { id: true, responseType: true, options: { select: { id: true, isCorrect: true } } },
-    });
+    const { questions } = await asGiven(c.assessmentId, c.assessmentVersion);
     const answers = {};
     let correct = 0;
     let toMark = 0;
