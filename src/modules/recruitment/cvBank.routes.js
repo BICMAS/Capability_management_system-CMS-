@@ -61,6 +61,10 @@ r.post('/', cvUpload, validate({ body: addSchema }), async (req, res) => {
 r.get('/:id', validate({ params: idParams }), async (req, res) =>
   res.json({ entry: await service.get(req.auth, req.validated.params.id) }),
 );
+// GET /cv-bank/:id/emails -> { emails }
+r.get('/:id/emails', validate({ params: idParams }), async (req, res) =>
+  res.json(await service.emails(req.auth, req.validated.params.id)),
+);
 r.get('/:id/cv', validate({ params: idParams }), async (req, res) => {
   const file = await service.cv(req.auth, req.validated.params.id);
   res.set('Content-Security-Policy', 'sandbox').type(file.mimeType).attachment(file.fileName).send(file.data);

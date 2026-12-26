@@ -54,6 +54,10 @@ v.get('/', validate({ query: listQuery }), async (req, res) =>
 v.post('/', validate({ body: createSchema }), async (req, res) => {
   res.status(201).json({ vacancy: await vacancies.create(req.auth, req.body) });
 });
+// GET /vacancies/:id/emails -> { emails: [{ id, to, subject, kind, status, sentAt, applicationId }] }
+v.get('/:id/emails', validate({ params: idParams }), async (req, res) => {
+  res.json(await vacancies.emails(req.auth, req.validated.params.id));
+});
 v.get('/:id', validate({ params: idParams }), async (req, res) => {
   res.json({ vacancy: await vacancies.get(req.auth, req.validated.params.id) });
 });
@@ -125,6 +129,10 @@ a.get('/', validate({ query: appListQuery }), async (req, res) =>
 );
 a.get('/:id', validate({ params: idParams }), async (req, res) => {
   res.json({ application: await applications.get(req.auth, req.validated.params.id) });
+});
+// GET /applications/:id/emails -> { emails }  (what the candidate was sent, newest first)
+a.get('/:id/emails', validate({ params: idParams }), async (req, res) => {
+  res.json(await applications.emails(req.auth, req.validated.params.id));
 });
 a.get('/:id/cv', validate({ params: idParams }), async (req, res) => {
   const file = await applications.cv(req.auth, req.validated.params.id);

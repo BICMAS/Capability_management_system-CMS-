@@ -2,7 +2,7 @@ import { prisma } from '../../lib/prisma.js';
 import { notify } from '../../lib/notify.js';
 import { env } from '../../config/env.js';
 import { AppError } from '../../utils/AppError.js';
-import { has, need, actorName, claim, day, today, toDate } from './common.js';
+import { has, need, actorName, claim, day, today, toDate, emailsWhere } from './common.js';
 import { checkApprover, approvers } from './orgAssessments.service.js';
 import { inDepartment } from '../../lib/departments.js';
 
@@ -129,6 +129,12 @@ export async function list(auth, { status, search, departmentId, page, pageSize 
     counts,
     pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) },
   };
+}
+
+/** Every email sent to candidates about this vacancy (applications and CV bank invitations), newest first. */
+export async function emails(auth, id) {
+  await find(auth, id);
+  return emailsWhere({ vacancyId: id });
 }
 
 export async function get(auth, id) {

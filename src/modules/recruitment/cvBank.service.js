@@ -2,7 +2,18 @@ import { prisma } from '../../lib/prisma.js';
 import { env } from '../../config/env.js';
 import { logger } from '../../lib/logger.js';
 import { AppError } from '../../utils/AppError.js';
-import { need, has, newToken, hashOf, emailCandidate, firstNameOf, day, today, actorName } from './common.js';
+import {
+  need,
+  has,
+  newToken,
+  hashOf,
+  emailCandidate,
+  emailsWhere,
+  firstNameOf,
+  day,
+  today,
+  actorName,
+} from './common.js';
 import { publicUrlOf } from './vacancies.service.js';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -58,7 +69,7 @@ const present = ({ fitChecks, ...e }) => ({
 
 const withdrawLink = (token) => `${env.APP_URL}/candidate/cv-bank/withdraw?token=${token}`;
 
-function keptOnFileEmail(entry, orgName, token) {
+function keptOnFileEmail(organisationId, entry, orgName, token) {
   emailCandidate(
     entry.email,
     {
@@ -72,6 +83,7 @@ function keptOnFileEmail(entry, orgName, token) {
       button: { label: 'Remove my details', link: withdrawLink(token) },
     },
     'cv_bank_added',
+    { organisationId, cvBankEntryId: entry.id },
   );
 }
 
@@ -105,7 +117,7 @@ export async function keep(
     select,
   });
   const org = await prisma.organisation.findUnique({ where: { id: organisationId }, select: { name: true } });
-  keptOnFileEmail(entry, org.name, token);
+  keptOnFileEmail(organisationId, entry, org.name, token);
   return entry;
 }
 
@@ -176,6 +188,12 @@ export async function saveFitCheck(auth, id, vacancyId, { result, roleTitle }) {
     update: analysed,
   });
   return get(auth, id);
+}
+
+/** The emails sent to the person while on file (kept on file, invitations), newest first. */
+export async function emails(auth, id) {
+  await find(auth, id);
+  return emailsWhere({ cvBankEntryId: id });
 }
 
 export async function cv(auth, id) {
@@ -259,6 +277,7 @@ export async function invite(auth, id, { vacancyId, message }) {
       button: { label: 'View the role and apply', link: publicUrlOf(v.organisation.slug, v.id) },
     },
     'cv_bank_invite',
+    { organisationId: auth.organisationId, cvBankEntryId: id, vacancyId },
   );
   return present(
     await prisma.cvBankEntry.update({ where: { id }, data: { lastInvitedAt: new Date() }, select }),
