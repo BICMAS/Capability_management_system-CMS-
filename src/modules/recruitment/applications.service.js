@@ -18,9 +18,17 @@ const assessmentState = (c) => {
   if (c.expiresAt <= new Date()) return 'expired';
   return c.startedAt ? 'in_progress' : 'invited';
 };
+/** HR's most extra time for one assessment, in minutes, in total. */
+export const MAX_EXTRA_MINUTES = 120;
+/** The extra minutes HR gave on this attempt. */
+export const extraMinutesOf = (c) =>
+  (Array.isArray(c.extraTime) ? c.extraTime : []).reduce((sum, x) => sum + (x.minutes ?? 0), 0);
+/** Submitted after the time allowed (the assessment's, plus any extra time, plus grace). */
 export const isLate = (c, durationMinutes) =>
   Boolean(
-    c.startedAt && c.submittedAt && c.submittedAt - c.startedAt > durationMinutes * 60 * 1000 + GRACE_MS,
+    c.startedAt &&
+    c.submittedAt &&
+    c.submittedAt - c.startedAt > (durationMinutes + extraMinutesOf(c)) * 60 * 1000 + GRACE_MS,
   );
 
 const listSelect = {
@@ -274,6 +282,13 @@ export async function get(auth, id) {
       written: c.submittedAt ? writtenOf(c, taken.get(c.id).written) : [],
       awaitingMarking: c.submittedAt ? toMark(c, taken.get(c.id).written).length : 0,
       late: isLate(c, c.assessment.durationMinutes),
+      // Extra minutes HR gave, oldest first.
+      extraTime: (Array.isArray(c.extraTime) ? c.extraTime : []).map((x) => ({
+        minutes: x.minutes,
+        reason: x.reason,
+        by: { id: x.byId ?? null, name: x.byName ?? null },
+        at: x.at,
+      })),
     })),
     interviews: interviews.map((i) => ({
       id: i.id,
@@ -663,6 +678,60 @@ async function emailAssessmentLink(auth, a, assessment, token, expiresAt) {
     { organisationId: auth.organisationId, applicationId: a.id, vacancyId: a.vacancyId },
   );
   return link;
+}
+
+/**
+ * Gives the candidate extra minutes on an assessment they have not submitted, before or while they
+ * take it (an adjustment, for example). At most MAX_EXTRA_MINUTES in total; the timer the candidate
+ * sees and the late flag both count it. The link's expiry does not change: send a new link for that.
+ */
+export async function giveExtraTime(auth, id, candidateAssessmentId, { minutes, reason }) {
+  need(auth, 'recruitment.manage');
+  const a = await find(auth, id);
+  open(a);
+  const c = await prisma.candidateAssessment.findFirst({
+    where: { id: candidateAssessmentId, applicationId: id },
+    select: { id: true, submittedAt: true, extraTime: true, assessment: { select: { name: true } } },
+  });
+  if (!c) throw AppError.notFound('Assessment not found');
+  const submitted = () =>
+    new AppError(409, 'ALREADY_SUBMITTED', 'The candidate has already submitted this assessment');
+  if (c.submittedAt) throw submitted();
+  const given = extraMinutesOf(c);
+  if (given + minutes > MAX_EXTRA_MINUTES) {
+    throw new AppError(
+      422,
+      'TOO_MUCH_EXTRA_TIME',
+      `Extra time cannot be more than ${MAX_EXTRA_MINUTES} minutes in total; ${given} already given`,
+      { given, max: MAX_EXTRA_MINUTES },
+    );
+  }
+  const before = Array.isArray(c.extraTime) ? c.extraTime : [];
+  const extraTime = [
+    ...before,
+    {
+      minutes,
+      reason,
+      byId: auth.userId,
+      byName: await actorName(auth.userId),
+      at: new Date().toISOString(),
+    },
+  ];
+  // Only if nothing changed meanwhile: not submitted, and no one else gave time.
+  const { count } = await prisma.candidateAssessment.updateMany({
+    where: { id: c.id, submittedAt: null, extraTime: { equals: before } },
+    data: { extraTime },
+  });
+  if (!count) {
+    throw new AppError(409, 'CHANGED', 'The assessment changed meanwhile; reload and try again');
+  }
+  await addNote(
+    auth,
+    id,
+    'note',
+    `Gave ${minutes} extra minute${minutes === 1 ? '' : 's'} on "${c.assessment.name}": ${reason}`,
+  );
+  return { application: await get(auth, id) };
 }
 
 /**

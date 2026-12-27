@@ -9,7 +9,7 @@ import { AppError } from '../../utils/AppError.js';
 import { isUniqueViolation } from '../../utils/prismaErrors.js';
 import { logoUrlOf } from '../settings/settings.service.js';
 import { FEATURE, cvUpload, hashOf, emailCandidate, firstNameOf, day, today, consentFor } from './common.js';
-import { tellRecruiters, isLate, GRACE_MS, scoreOf } from './applications.service.js';
+import { tellRecruiters, isLate, GRACE_MS, scoreOf, extraMinutesOf } from './applications.service.js';
 import { WRITTEN } from '../../lib/assessmentOptions.js';
 import { asGiven } from './assessmentVersions.js';
 import * as cvBank from './cvBank.service.js';
@@ -238,8 +238,10 @@ async function candidateAssessment(token) {
   };
 }
 
+// The time allowed counts any extra minutes HR gave.
+const minutesAllowed = (c) => c.assessment.durationMinutes + extraMinutesOf(c);
 const endsAtOf = (c) =>
-  c.startedAt ? new Date(c.startedAt.getTime() + c.assessment.durationMinutes * 60 * 1000) : null;
+  c.startedAt ? new Date(c.startedAt.getTime() + minutesAllowed(c) * 60 * 1000) : null;
 const stateOf = (c) =>
   c.submittedAt
     ? 'submitted'
@@ -273,6 +275,8 @@ function assessmentView(c, questions) {
       purpose: c.assessment.purpose,
       durationMinutes: c.assessment.durationMinutes,
     },
+    // Extra minutes HR gave on top of durationMinutes; endsAt includes them.
+    extraMinutes: extraMinutesOf(c),
     state: stateOf(c),
     expiresAt: c.expiresAt,
     startedAt: c.startedAt,
@@ -361,7 +365,10 @@ publicRecruitmentRouter.post(
     if (score !== null) {
       await prisma.application.update({ where: { id: c.application.id }, data: { assessmentScore: score } });
     }
-    const late = isLate({ startedAt: c.startedAt, submittedAt: new Date() }, c.assessment.durationMinutes);
+    const late = isLate(
+      { startedAt: c.startedAt, submittedAt: new Date(), extraTime: c.extraTime },
+      c.assessment.durationMinutes,
+    );
     const result =
       score === null ? `${toMark} written answer${toMark === 1 ? '' : 's'} to mark` : `${score}%`;
     await tellRecruiters(c.application.organisationId, c.application.vacancyId, {

@@ -141,6 +141,10 @@ const expiresInDays = z.number().int().min(1).max(30).default(7);
 const assessmentInvite = z.object({ assessmentId: z.uuid().optional(), expiresInDays });
 const attemptParams = idParams.extend({ assessmentId: z.uuid() });
 const resendLink = z.object({ expiresInDays });
+const extraTime = z.object({
+  minutes: z.number().int().min(1).max(120),
+  reason: z.string().trim().min(3, 'Give a reason for the extra time').max(500),
+});
 const writtenParams = idParams.extend({ assessmentId: z.uuid(), questionId: z.uuid() });
 const writtenMark = z.object({
   score: z.number().int().min(0).max(5),
@@ -226,6 +230,17 @@ a.post(
   async (req, res) => {
     const { id, assessmentId } = req.validated.params;
     res.json(await applications.resendAssessment(req.auth, id, assessmentId, req.body));
+  },
+);
+// POST /applications/:id/assessments/:assessmentId/extra-time { minutes: 1-120, reason } -> { application }
+//   Extra minutes before or during the attempt; at most 120 in total (422 TOO_MUCH_EXTRA_TIME).
+//   409 ALREADY_SUBMITTED once submitted. assessments[].extraTime lists what was given.
+a.post(
+  '/:id/assessments/:assessmentId/extra-time',
+  validate({ params: attemptParams, body: extraTime }),
+  async (req, res) => {
+    const { id, assessmentId } = req.validated.params;
+    res.json(await applications.giveExtraTime(req.auth, id, assessmentId, req.body));
   },
 );
 // PUT /applications/:id/assessments/:assessmentId/written/:questionId { score: 0-5, comment? } -> { application }

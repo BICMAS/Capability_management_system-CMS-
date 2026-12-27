@@ -1441,6 +1441,8 @@ model CandidateAssessment {
   answers           Json      @default("{}")
   // A person's marks for written answers: { [questionId]: { score 0-5, comment, scoredById, scoredByName, scoredAt } }
   writtenScores     Json      @default("{}") @map("written_scores")
+  // Extra minutes HR gave on top of the assessment's time: [{ minutes, reason, byId, byName, at }]
+  extraTime         Json      @default("[]") @map("extra_time")
   // Null while written answers are waiting to be marked.
   score             Int?
   correct           Int?
