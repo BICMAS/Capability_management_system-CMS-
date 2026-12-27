@@ -4,6 +4,7 @@ import { plansQuery } from '../developmentPlans/developmentPlans.schemas.js';
 import {
   catalogueQuery,
   idParams,
+  libraryQuery,
   orgUnitsQuery,
   profileQuery,
   rolesQuery,
@@ -160,7 +161,9 @@ const CatalogueItem = object({
   id: str,
   title: str,
   description: maybe(str),
-  kind: str.describe('course, article, video, book, workshop or mentoring'),
+  kind: str.describe(
+    'course, article, video, book, workshop or mentoring; ai_coaching when it opens a scenario',
+  ),
   provider: maybe(str),
   format: maybe(str),
   duration_minutes: maybe(int),
@@ -168,7 +171,25 @@ const CatalogueItem = object({
   target_levels: z.array(int),
   tags: z.array(str),
   status: z.enum(['active', 'retired']),
-  scenario_id: maybe(str),
+  scenario_id: maybe(str).describe('The AI coaching scenario, for kind ai_coaching (BE-082)'),
+  updated_at: time,
+});
+
+const LibraryItem = object({
+  id: str.describe('The question id'),
+  title: str,
+  type: z.enum(['situational_judgement', 'scenario']).describe('scenario: a written answer'),
+  skill_id: str.describe('The competency\'s name key, "name:<competency>"'),
+  skill_name: str,
+  target_level: z.null(),
+  content: z.union([
+    object({ stem: str, options: z.array(object({ option_key: str, text: str })) }),
+    object({ stem: str, rubric: maybe(str) }),
+  ]),
+  reusable_role_ids: ids.describe('The job roles its assessment is linked to'),
+  scenario_id: z.null(),
+  assessment_id: str,
+  assessment_status: str,
   updated_at: time,
 });
 
@@ -518,6 +539,16 @@ export const AI_OPERATIONS = [
     feature: 'ld_library',
     summary: "An employee's training",
     answer: ['LearningRecordPage', page(LearningRecord)],
+  },
+  {
+    id: 'BE-064',
+    path: '/talent/library',
+    query: libraryQuery,
+    feature: 'talent_assessment',
+    summary:
+      'The recruitment assessment library, one item per question, without answer keys (recruitment.view or .manage)',
+    serviceScope: 'ai.reference.read',
+    answer: ['LibraryItemPage', page(LibraryItem)],
   },
   {
     id: 'BE-025',

@@ -61,6 +61,7 @@ const presentResource = (r) => ({
   durationMinutes: r.durationMinutes,
   skills: r.skillKeys.map((skillKey, i) => ({ skillKey, name: r.skillNames[i] ?? null })),
   level: r.level,
+  scenarioId: r.scenarioId ?? null,
   isActive: r.isActive,
   createdAt: r.createdAt,
   updatedAt: r.updatedAt,

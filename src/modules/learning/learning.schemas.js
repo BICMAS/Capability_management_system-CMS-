@@ -17,6 +17,8 @@ const resourceFields = {
   durationMinutes: z.number().int().min(1).max(100000).nullable(),
   skillKeys,
   level: z.number().int().min(1).max(7).nullable(),
+  // An AI coaching scenario id from the AI service (BE-082); null to unlink.
+  scenarioId: z.string().trim().min(1).max(200).nullable(),
   isActive: z.boolean(),
 };
 
@@ -29,6 +31,7 @@ export const createResourceSchema = z.object({
   durationMinutes: resourceFields.durationMinutes.optional(),
   skillKeys: skillKeys.default([]),
   level: resourceFields.level.optional(),
+  scenarioId: resourceFields.scenarioId.optional(),
 });
 
 export const updateResourceSchema = z

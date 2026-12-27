@@ -21,6 +21,7 @@ vi.mock('../src/lib/prisma.js', () => {
       employee: model(),
       skill: model(),
       jobRole: model(),
+      orgAssessmentQuestion: model(),
       $disconnect: vi.fn(),
     },
   };
@@ -273,7 +274,8 @@ describe('client credentials (BE-003)', () => {
 });
 
 describe('without the AI signing key or client', () => {
-  it('answers 503', async () => {
+  // Loads BCMS afresh with other settings, which takes a few seconds.
+  it('answers 503', { timeout: 30_000 }, async () => {
     vi.resetModules();
     const saved = process.env.AI_CLIENT_ID;
     delete process.env.AI_CLIENT_ID;
@@ -328,5 +330,25 @@ describe('GET /api/ai/v1/tenants/:id/entitlements (BE-005)', () => {
       .get(`/api/ai/v1/tenants/${ORG}/entitlements`)
       .set(await service('ai.events.write'));
     expect(res.body.error.code).toBe('INSUFFICIENT_SCOPE');
+  });
+});
+
+describe('GET /api/ai/v1/talent/library with a service token (BE-064)', () => {
+  it("indexes the organisation's library when its plan has Talent Assessment", async () => {
+    const res = await tokenRequest({
+      ...client,
+      grant_type: 'client_credentials',
+      tenant_id: ORG,
+      scope: 'ai.reference.read',
+    });
+    const service = { Authorization: `Bearer ${res.body.access_token}`, 'X-Tenant-ID': ORG };
+    prisma.orgAssessmentQuestion.findMany.mockResolvedValue([]);
+    let lib = await request(app).get('/api/ai/v1/talent/library').set(service);
+    expect(lib.status).toBe(403);
+    expect(lib.body.error.code).toBe('FEATURE_NOT_ENABLED');
+    prisma.organisation.findUnique.mockResolvedValue({ isActive: true, features: ['talent_assessment'] });
+    lib = await request(app).get('/api/ai/v1/talent/library').set(service);
+    expect(lib.status).toBe(200);
+    expect(lib.body).toEqual({ items: [], next_cursor: null });
   });
 });

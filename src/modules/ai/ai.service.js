@@ -2,6 +2,7 @@ import { frameworkOf } from '../../lib/levels.js';
 import { prisma } from '../../lib/prisma.js';
 import { AppError } from '../../utils/AppError.js';
 import { skillKeyOf } from '../../lib/skillKey.js';
+import { WRITTEN } from '../../lib/assessmentOptions.js';
 import {
   isAgreed,
   profileVersion,
@@ -40,6 +41,60 @@ async function callerEmployee(auth) {
   return prisma.employee.findFirst({
     where: { userId: auth.userId, organisationId: auth.organisationId, removedAt: null },
     select: { id: true, jobRoleId: true },
+  });
+}
+
+/**
+ * BE-064: the organisation's recruitment assessment library, one item per question, for the AI
+ * service to index and to avoid drafting duplicates. Retired assessments are left out. Answer keys
+ * are not included. updated_since matches a question or its assessment (its linked roles) changing.
+ * Pages are ordered by question id.
+ */
+export async function getLibrary(auth, query) {
+  const since = query.updated_since ? new Date(query.updated_since) : null;
+  const rows = await prisma.orgAssessmentQuestion.findMany({
+    where: {
+      assessment: { organisationId: auth.organisationId, status: { not: 'retired' } },
+      ...(since && { OR: [{ updatedAt: { gte: since } }, { assessment: { updatedAt: { gte: since } } }] }),
+      ...(query.cursor && { id: { gt: query.cursor } }),
+    },
+    select: {
+      id: true,
+      title: true,
+      text: true,
+      responseType: true,
+      competency: true,
+      rubric: true,
+      updatedAt: true,
+      options: { orderBy: { position: 'asc' }, select: { id: true, text: true } },
+      assessment: {
+        select: { id: true, status: true, updatedAt: true, roles: { select: { jobRoleId: true } } },
+      },
+    },
+    orderBy: { id: 'asc' },
+    take: query.limit + 1,
+  });
+  return paged(rows, query.limit, (q) => {
+    const written = q.responseType === WRITTEN;
+    const updated = q.updatedAt > q.assessment.updatedAt ? q.updatedAt : q.assessment.updatedAt;
+    return {
+      id: q.id,
+      title: q.title,
+      type: written ? 'scenario' : 'situational_judgement',
+      // Questions name a competency, not a library skill: its name key, as in role profiles.
+      skill_id: skillKeyOf({ name: q.competency }),
+      skill_name: q.competency,
+      // Recruitment assessments set a target proficiency for the whole assessment, not a level.
+      target_level: null,
+      content: written
+        ? { stem: q.text, rubric: q.rubric || null }
+        : { stem: q.text, options: q.options.map((o) => ({ option_key: o.id, text: o.text })) },
+      reusable_role_ids: q.assessment.roles.map((r) => r.jobRoleId),
+      scenario_id: null,
+      assessment_id: q.assessment.id,
+      assessment_status: q.assessment.status,
+      updated_at: updated.toISOString(),
+    };
   });
 }
 

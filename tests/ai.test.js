@@ -14,6 +14,7 @@ vi.mock('../src/lib/prisma.js', () => {
       skill: model(),
       jobRoleSkill: model(),
       learningResource: model(),
+      orgAssessmentQuestion: model(),
       trainingItem: model(),
       assessment: model(),
       evidence: model(),
@@ -545,6 +546,12 @@ describe('the learning library and training (BE-040 … BE-042)', () => {
     expect(query).toMatchObject({ orderBy: { id: 'asc' }, take: 2 });
   });
 
+  it('lists a resource linked to an AI coaching scenario as kind ai_coaching, with its scenario (BE-082)', async () => {
+    prisma.learningResource.findMany.mockResolvedValue([resource({ scenarioId: 'scn-negotiation-01' })]);
+    const res = await get('/learning/catalogue', withLibrary());
+    expect(res.body.items[0]).toMatchObject({ kind: 'ai_coaching', scenario_id: 'scn-negotiation-01' });
+  });
+
   it('continues from a cursor, and ends with next_cursor null', async () => {
     prisma.learningResource.findMany.mockResolvedValue([resource({ id: NEXT, isActive: false })]);
     const res = await get(`/learning/catalogue?cursor=${RESOURCE}`, withLibrary());
@@ -1038,5 +1045,90 @@ describe('GET /employees/:id/performance-summary (BE-032)', () => {
     employees({ caller: { id: ME }, found: dbEmployee({ managerId: OTHER }) });
     expect((await get(`/employees/${OTHER}/performance-summary`, as())).status).toBe(404);
     expect(prisma.goal.findMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('GET /talent/library (BE-064)', () => {
+  const ASSESSMENT = 'a1000000-0000-4000-8000-000000000001';
+  const Q1 = 'a2000000-0000-4000-8000-000000000001';
+  const Q2 = 'a2000000-0000-4000-8000-000000000002';
+  const LATER = new Date('2026-12-05T00:00:00Z');
+  const recruiter = (permissions = ['recruitment.view']) =>
+    as({ permissions, features: ['talent_assessment'] });
+  const question = (overrides = {}) => ({
+    id: Q1,
+    title: 'Prioritising calls',
+    text: 'Three customers call at once. Who do you help first?',
+    responseType: 'SITUATIONAL_JUDGEMENT',
+    competency: 'Customer  Focus',
+    rubric: '',
+    updatedAt: WHEN,
+    options: [
+      { id: 'o1', text: 'The angriest' },
+      { id: 'o2', text: 'The most urgent' },
+    ],
+    assessment: { id: ASSESSMENT, status: 'approved', updatedAt: LATER, roles: [{ jobRoleId: ROLE }] },
+    ...overrides,
+  });
+
+  it('lists the library one question at a time, without answer keys, in pages', async () => {
+    prisma.orgAssessmentQuestion.findMany.mockResolvedValue([
+      question(),
+      question({ id: Q2, responseType: 'WRITTEN', options: [], rubric: '3: Clear plan' }),
+    ]);
+    const res = await get('/talent/library?limit=1&updated_since=2026-12-02T00:00:00Z', recruiter());
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      items: [
+        {
+          id: Q1,
+          title: 'Prioritising calls',
+          type: 'situational_judgement',
+          skill_id: 'name:customer focus',
+          skill_name: 'Customer  Focus',
+          target_level: null,
+          content: {
+            stem: 'Three customers call at once. Who do you help first?',
+            options: [
+              { option_key: 'o1', text: 'The angriest' },
+              { option_key: 'o2', text: 'The most urgent' },
+            ],
+          },
+          reusable_role_ids: [ROLE],
+          scenario_id: null,
+          assessment_id: ASSESSMENT,
+          assessment_status: 'approved',
+          // The assessment changed after the question (its linked roles may have).
+          updated_at: LATER.toISOString(),
+        },
+      ],
+      next_cursor: Q1,
+    });
+    const query = prisma.orgAssessmentQuestion.findMany.mock.calls[0][0];
+    expect(query.where).toEqual({
+      assessment: { organisationId: ORG, status: { not: 'retired' } },
+      OR: [
+        { updatedAt: { gte: new Date('2026-12-02T00:00:00Z') } },
+        { assessment: { updatedAt: { gte: new Date('2026-12-02T00:00:00Z') } } },
+      ],
+    });
+    expect(query).toMatchObject({ orderBy: { id: 'asc' }, take: 2 });
+    expect(JSON.stringify(query.select)).not.toMatch(/isCorrect/);
+  });
+
+  it('gives a written question its marking guide instead of options', async () => {
+    prisma.orgAssessmentQuestion.findMany.mockResolvedValue([
+      question({ responseType: 'WRITTEN', options: [], rubric: '3: Clear plan' }),
+    ]);
+    const res = await get('/talent/library', recruiter(['recruitment.manage']));
+    expect(res.body.items[0]).toMatchObject({
+      type: 'scenario',
+      content: { stem: expect.any(String), rubric: '3: Clear plan' },
+    });
+  });
+
+  it('needs the Talent Assessment feature and permission to see the library', async () => {
+    expect((await get('/talent/library', as({ permissions: ['recruitment.view'] }))).status).toBe(403);
+    expect((await get('/talent/library', recruiter([]))).status).toBe(403);
   });
 });

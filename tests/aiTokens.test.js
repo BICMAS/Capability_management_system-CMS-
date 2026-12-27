@@ -12,14 +12,18 @@ function ecKey() {
   return privateKey.export({ type: 'pkcs8', format: 'pem' }).replace(/\n/g, '\\n');
 }
 
+// Each test loads BCMS afresh with its own settings, which takes a few seconds.
+vi.setConfig({ testTimeout: 30_000 });
+
 /** BCMS loaded with these settings (the settings are read once, when BCMS starts). */
-async function bcmsWith(settings) {
+async function bcmsWith(settings, { withApp = false } = {}) {
   vi.resetModules();
   for (const [name, value] of Object.entries(settings)) {
     if (value === undefined) delete process.env[name];
     else process.env[name] = value;
   }
   const tokens = await import('../src/lib/aiTokens.js');
+  if (!withApp) return tokens;
   const { createApp } = await import('../src/app.js');
   return { ...tokens, app: createApp() };
 }
@@ -31,7 +35,10 @@ afterEach(() => {
 
 describe('GET /api/ai/v1/.well-known/jwks.json (BE-001)', () => {
   it('is empty, without signing in, until a key is set', async () => {
-    const { app, aiSigningAvailable, signAiToken } = await bcmsWith({ AI_SIGNING_KEY: undefined });
+    const { app, aiSigningAvailable, signAiToken } = await bcmsWith(
+      { AI_SIGNING_KEY: undefined },
+      { withApp: true },
+    );
     const res = await request(app).get('/api/ai/v1/.well-known/jwks.json');
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ keys: [] });
@@ -43,7 +50,10 @@ describe('GET /api/ai/v1/.well-known/jwks.json (BE-001)', () => {
   });
 
   it("publishes the key's public half, and tokens it signs check out against it", async () => {
-    const { app, signAiToken, verifyAiToken } = await bcmsWith({ AI_SIGNING_KEY: ecKey() });
+    const { app, signAiToken, verifyAiToken } = await bcmsWith(
+      { AI_SIGNING_KEY: ecKey() },
+      { withApp: true },
+    );
     const { body } = await request(app).get('/api/ai/v1/.well-known/jwks.json');
     expect(body.keys).toHaveLength(1);
     const [jwk] = body.keys;
