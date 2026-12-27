@@ -65,6 +65,7 @@ async function authenticateAi(req, res, next) {
 export const SERVICE_ROUTES = [
   { method: 'GET', path: /^\/skills$/, scope: 'ai.reference.read' }, // BE-021
   { method: 'GET', path: /^\/roles$/, scope: 'ai.reference.read' }, // BE-025
+  { method: 'GET', path: /^\/tenants\/[^/]+\/entitlements$/, scope: 'ai.reference.read' }, // BE-005
 ];
 
 aiRouter.use(authenticateAi);
@@ -90,6 +91,9 @@ aiRouter.use((req, res, next) => {
 
 // BE-004  GET /api/ai/v1/me
 aiRouter.get('/me', controller.me);
+
+// BE-005  GET /api/ai/v1/tenants/:id/entitlements  (the caller's own organisation; a service token or a user)
+aiRouter.get('/tenants/:id/entitlements', validate({ params: idParams }), controller.entitlements);
 
 // BE-010  GET /api/ai/v1/employees/:id
 aiRouter.get('/employees/:id', validate({ params: idParams }), controller.employee);

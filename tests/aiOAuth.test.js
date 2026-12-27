@@ -289,3 +289,44 @@ describe('without the AI signing key or client', () => {
     process.env.AI_CLIENT_SECRET = CLIENT.secret;
   });
 });
+
+describe('GET /api/ai/v1/tenants/:id/entitlements (BE-005)', () => {
+  async function service(scope = 'ai.reference.read') {
+    const res = await tokenRequest({ ...client, grant_type: 'client_credentials', tenant_id: ORG, scope });
+    return { Authorization: `Bearer ${res.body.access_token}`, 'X-Tenant-ID': ORG };
+  }
+
+  it("gives the AI features in the organisation's plan", async () => {
+    const headers = await service();
+    prisma.organisation.findUnique.mockImplementation(async ({ where }) =>
+      where.id === ORG ? { isActive: true, features: ['ai_coaching', 'talent_assessment', 'reports'] } : null,
+    );
+    const res = await request(app).get(`/api/ai/v1/tenants/${ORG}/entitlements`).set(headers);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      ai_coaching: true,
+      ai_dev_plans: false,
+      ai_talent_assessment: true,
+      ai_monthly_token_budget: null,
+    });
+  });
+
+  it("is also open to the organisation's own users, but never for another organisation", async () => {
+    const headers = { Authorization: `Bearer ${signedIn()}` };
+    expect((await request(app).get(`/api/ai/v1/tenants/${ORG}/entitlements`).set(headers)).status).toBe(200);
+    const other = await request(app).get(`/api/ai/v1/tenants/${OTHER_ORG}/entitlements`).set(headers);
+    expect(other.status).toBe(403);
+    expect(other.body.error.code).toBe('TENANT_MISMATCH');
+    const svc = await request(app)
+      .get(`/api/ai/v1/tenants/${OTHER_ORG}/entitlements`)
+      .set(await service());
+    expect(svc.status).toBe(403);
+  });
+
+  it('needs the reference scope on a service token', async () => {
+    const res = await request(app)
+      .get(`/api/ai/v1/tenants/${ORG}/entitlements`)
+      .set(await service('ai.events.write'));
+    expect(res.body.error.code).toBe('INSUFFICIENT_SCOPE');
+  });
+});
