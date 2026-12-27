@@ -1376,6 +1376,11 @@ model Application {
   referralReason  String?   @map("referral_reason")
   referredById    String?   @map("referred_by_id") @db.Uuid
   referredByName  String?   @map("referred_by_name")
+  // HR flagged that the CV's text could not be read properly (a scanned image, garbled text...).
+  cvIssueNote     String?   @map("cv_issue_note")
+  cvIssueAt       DateTime? @map("cv_issue_at")
+  cvIssueById     String?   @map("cv_issue_by_id") @db.Uuid
+  cvIssueByName   String?   @map("cv_issue_by_name")
   createdAt       DateTime  @default(now()) @map("created_at")
   updatedAt       DateTime  @updatedAt @map("updated_at")
 

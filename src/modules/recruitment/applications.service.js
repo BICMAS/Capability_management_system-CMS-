@@ -47,6 +47,10 @@ const listSelect = {
   referralReason: true,
   referredById: true,
   referredByName: true,
+  cvIssueNote: true,
+  cvIssueAt: true,
+  cvIssueById: true,
+  cvIssueByName: true,
   consentAt: true,
   createdAt: true,
   updatedAt: true,
@@ -132,6 +136,10 @@ function presentRow(a) {
       : null,
     // The latest saved CV analysis: { result, roleTitle, analysedAt, analysedBy: { id, name } }, or null.
     cvAnalysis: a.cvAnalysis ?? null,
+    // HR's flag that the CV's text could not be read properly, or null.
+    cvIssue: a.cvIssueAt
+      ? { note: a.cvIssueNote, by: { id: a.cvIssueById, name: a.cvIssueByName }, at: a.cvIssueAt }
+      : null,
     // The current Hiring Manager decision (the latest); every one is in the application's hiringDecisions.
     hiringDecision: a.hiringDecisions.length ? presentDecision(a.hiringDecisions.at(-1)) : null,
   };
@@ -345,6 +353,35 @@ export async function saveCvAnalysis(auth, id, { result, roleTitle }) {
       },
     },
   });
+  return get(auth, id);
+}
+
+/**
+ * Flags that the CV's text could not be read properly (a scanned image, garbled text...), so others
+ * know an analysis may be missing or wrong. Flagging again replaces the note.
+ */
+export async function flagCvIssue(auth, id, { note }) {
+  need(auth, 'recruitment.manage');
+  await find(auth, id);
+  const byName = await actorName(auth.userId);
+  await prisma.application.update({
+    where: { id },
+    data: { cvIssueNote: note, cvIssueAt: new Date(), cvIssueById: auth.userId, cvIssueByName: byName },
+  });
+  await addNote(auth, id, 'note', `Flagged a problem reading the CV: ${note}`);
+  return get(auth, id);
+}
+
+/** Clears the CV reading flag (the problem is resolved). Nothing happens if there is none. */
+export async function clearCvIssue(auth, id) {
+  need(auth, 'recruitment.manage');
+  const a = await find(auth, id);
+  if (!a.cvIssueAt) return get(auth, id);
+  await prisma.application.update({
+    where: { id },
+    data: { cvIssueNote: null, cvIssueAt: null, cvIssueById: null, cvIssueByName: null },
+  });
+  await addNote(auth, id, 'note', `Cleared the CV reading problem ("${a.cvIssueNote}")`);
   return get(auth, id);
 }
 
