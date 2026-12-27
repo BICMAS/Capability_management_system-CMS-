@@ -147,6 +147,7 @@ const extraTime = z.object({
 });
 const cameraWaiver = z.object({ reason: z.string().trim().min(3, 'Give a reason').max(500) });
 const writtenParams = idParams.extend({ assessmentId: z.uuid(), questionId: z.uuid() });
+const interviewParams = idParams.extend({ interviewId: z.uuid() });
 // Interview questions are numbered q1..q10.
 const interviewAnswerParams = idParams.extend({
   interviewId: z.uuid(),
@@ -273,6 +274,18 @@ a.post(
   async (req, res) => {
     const { id, assessmentId } = req.validated.params;
     res.json(await applications.waiveCamera(req.auth, id, assessmentId, req.body));
+  },
+);
+// POST /applications/:id/interviews/:interviewId/camera-waiver { reason } -> { application }
+//   Lets the candidate answer the written interview without the camera the vacancy requires (422
+//   CAMERA_NOT_REQUIRED otherwise); before submission, once (409 ALREADY_WAIVED). Shown in
+//   interviews[].camera.waived.
+a.post(
+  '/:id/interviews/:interviewId/camera-waiver',
+  validate({ params: interviewParams, body: cameraWaiver }),
+  async (req, res) => {
+    const { id, interviewId } = req.validated.params;
+    res.json(await applications.waiveInterviewCamera(req.auth, id, interviewId, req.body));
   },
 );
 // PUT /applications/:id/assessments/:assessmentId/written/:questionId { score: 0-5, comment? } -> { application }
