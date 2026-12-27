@@ -11,6 +11,7 @@ vi.mock('../src/lib/prisma.js', () => {
     createMany: vi.fn(),
     update: vi.fn(),
     updateMany: vi.fn(),
+    deleteMany: vi.fn(),
     groupBy: vi.fn(),
   });
   return {
@@ -176,6 +177,26 @@ describe('notifications', () => {
     const res = await request(app).get('/api/v1/notifications?unread=true').set(headers);
     expect(res.body).toEqual({ notifications: [], unreadCount: 3, nextBefore: null });
     expect(prisma.notification.findMany.mock.calls[0][0].where).toEqual({ userId: USER, readAt: null });
+  });
+
+  it('dismisses one of your own', async () => {
+    const headers = as();
+    const id = '99999999-9999-4999-8999-999999999999';
+    prisma.notification.deleteMany.mockResolvedValue({ count: 1 });
+    const res = await request(app).delete(`/api/v1/notifications/${id}`).set(headers);
+    expect(res.status).toBe(204);
+    expect(prisma.notification.deleteMany.mock.calls[0][0].where).toEqual({ id, userId: USER });
+  });
+
+  it("says not found for someone else's or a missing one", async () => {
+    const headers = as();
+    prisma.notification.deleteMany.mockResolvedValue({ count: 0 });
+    const res = await request(app)
+      .delete('/api/v1/notifications/99999999-9999-4999-8999-999999999999')
+      .set(headers);
+    expect(res.status).toBe(404);
+    const bad = await request(app).delete('/api/v1/notifications/not-an-id').set(headers);
+    expect(bad.status).toBe(400);
   });
 });
 
