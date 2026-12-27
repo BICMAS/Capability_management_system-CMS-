@@ -190,6 +190,21 @@ a.post('/:id/notes', validate({ params: idParams, body: noteSchema }), async (re
 a.put('/:id/cv-analysis', validate({ params: idParams, body: cvAnalysisSchema }), async (req, res) => {
   res.json({ application: await applications.saveCvAnalysis(req.auth, req.validated.params.id, req.body) });
 });
+// PUT /applications/:id/cv-issue { note } -> { application }  (HR's flag that the CV text could not be read)
+a.put(
+  '/:id/cv-issue',
+  validate({
+    params: idParams,
+    body: z.object({ note: z.string().trim().min(3, 'Describe the problem with the CV text').max(1000) }),
+  }),
+  async (req, res) => {
+    res.json({ application: await applications.flagCvIssue(req.auth, req.validated.params.id, req.body) });
+  },
+);
+// DELETE /applications/:id/cv-issue -> { application }  (clears the flag)
+a.delete('/:id/cv-issue', validate({ params: idParams }), async (req, res) => {
+  res.json({ application: await applications.clearCvIssue(req.auth, req.validated.params.id) });
+});
 a.post('/:id/stage', validate({ params: idParams, body: stageSchema }), async (req, res) => {
   res.json({ application: await applications.stage(req.auth, req.validated.params.id, req.body.status) });
 });
