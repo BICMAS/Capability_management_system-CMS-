@@ -304,6 +304,20 @@ const Evidence = object({
   submitted_at: time,
 });
 
+const Jwks = object({
+  keys: z.array(
+    object({
+      kty: z.literal('EC'),
+      crv: z.literal('P-256'),
+      x: str,
+      y: str,
+      kid: str.describe('RFC 7638 thumbprint'),
+      use: z.literal('sig'),
+      alg: z.literal('ES256'),
+    }),
+  ),
+});
+
 const ErrorAnswer = object({
   error: object({ code: str, message: str, details: z.unknown().optional() }),
 });
@@ -314,6 +328,13 @@ const ErrorAnswer = object({
  */
 export const AI_OPERATIONS = [
   { id: 'BE-090', path: '/openapi.json', summary: 'This document', public: true },
+  {
+    id: 'BE-001',
+    path: '/.well-known/jwks.json',
+    summary: 'Public keys of the tokens BCMS issues for the AI service (ES256; empty until a key is set)',
+    public: true,
+    answer: ['Jwks', Jwks],
+  },
   { id: 'BE-004', path: '/me', summary: 'The caller', answer: ['Me', Me] },
   {
     id: 'BE-010',

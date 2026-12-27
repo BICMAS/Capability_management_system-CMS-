@@ -54,7 +54,7 @@ describe('GET /api/ai/v1/openapi.json (BE-090)', () => {
     const { body } = await request(app).get('/api/ai/v1/openapi.json');
     for (const [path, item] of Object.entries(body.paths)) {
       const op = item.get;
-      if (path === '/openapi.json') {
+      if (path === '/openapi.json' || path === '/.well-known/jwks.json') {
         expect(op.security).toEqual([]);
         continue;
       }

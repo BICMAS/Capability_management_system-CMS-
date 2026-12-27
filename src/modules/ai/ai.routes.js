@@ -17,6 +17,7 @@ import {
 import { plansQuery } from '../developmentPlans/developmentPlans.schemas.js';
 import * as controller from './ai.controller.js';
 import { aiOpenApi } from './ai.openapi.js';
+import { aiJwks } from '../../lib/aiTokens.js';
 
 /**
  * Read-only data for the AI service, mounted at /api/ai/v1 (not under /api/v1, where /roles already
@@ -29,6 +30,13 @@ aiRouter.get('/openapi.json', (_req, res) => {
   res.set('Cache-Control', 'public, max-age=300');
   res.set('X-API-Version', '1');
   res.json(aiOpenApi());
+});
+
+// BE-001  GET /api/ai/v1/.well-known/jwks.json  (no sign-in: the public keys of tokens BCMS issues
+// for the AI service; empty until AI_SIGNING_KEY is set)
+aiRouter.get('/.well-known/jwks.json', (_req, res) => {
+  res.set('Cache-Control', 'public, max-age=600');
+  res.json(aiJwks());
 });
 
 aiRouter.use(authenticate);
