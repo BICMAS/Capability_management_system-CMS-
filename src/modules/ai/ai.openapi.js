@@ -1,0 +1,589 @@
+import { z } from 'zod';
+
+import { plansQuery } from '../developmentPlans/developmentPlans.schemas.js';
+import {
+  catalogueQuery,
+  idParams,
+  orgUnitsQuery,
+  profileQuery,
+  rolesQuery,
+  skillParams,
+  skillsQuery,
+} from './ai.schemas.js';
+
+/**
+ * BE-090: the OpenAPI 3.1 description of /api/ai/v1, served at GET /api/ai/v1/openapi.json.
+ *
+ * The answers are described here once, with Zod, and turned into JSON Schema for the document.
+ * BCMS's tests check every /api/ai/v1 answer they get against these same schemas
+ * (tests/aiAnswers.setup.js), so the document cannot drift from what BCMS really sends. Objects
+ * are strict: a field added to an answer must be added here too.
+ *
+ * The AI service checks this document against its own types with
+ * `python -m cfp_ai.integrations.backend.openapi_check openapi.json`.
+ */
+
+const str = z.string();
+const maybe = (schema) => schema.nullable();
+const time = z.string().describe('Date and time, ISO 8601');
+const date = z.string().describe('Date, YYYY-MM-DD');
+const int = z.number().int();
+const level = int.min(1).max(10);
+const ids = z.array(str);
+const object = z.strictObject;
+
+/** A list answer: one page of items and the cursor for the next (null on the last page). */
+const page = (item) => object({ items: z.array(item), next_cursor: maybe(str) });
+
+const department = object({ id: str, name: str });
+const category = z.enum(['technical', 'behavioural', 'knowledge']);
+
+const Me = object({
+  user_id: str,
+  employee_id: maybe(str),
+  tenant_id: str,
+  roles: z.array(str).describe("The caller's access role names"),
+});
+
+const Employee = object({
+  id: str,
+  user_id: maybe(str),
+  tenant_id: str,
+  name: str,
+  job_title: maybe(str),
+  department: maybe(department),
+  role_id: maybe(str).describe('A job role id'),
+  role_profile_version: maybe(str),
+  manager_id: maybe(str),
+  joined_at: maybe(time),
+});
+
+const Capability = object({
+  skill_id: str.describe('A skill key, as in role profiles: "ref:<code>" or "name:<name>"'),
+  name: str,
+  verified_level: maybe(int),
+  verified_at: maybe(time),
+  verified_by: maybe(str),
+  self_assessed_level: maybe(int),
+  self_assessed_at: maybe(time),
+  evidence_ids: ids,
+});
+
+const DirectReport = object({ employee_id: str, name: str, role_id: maybe(str) });
+
+const OrgUnit = object({
+  id: str,
+  name: str,
+  type: z.enum(['organisation', 'department']),
+  parent_id: maybe(str),
+  manager_employee_id: maybe(str),
+  headcount: int,
+  updated_at: time,
+});
+
+const FrameworkLevel = object({ level: int, label: str, description: maybe(str) });
+
+const Skill = object({
+  id: str.describe('The skill key'),
+  name: str,
+  description: maybe(str),
+  category,
+  status: z.enum(['draft', 'published', 'archived']),
+  version: str.describe('Changes when the skill or the level framework changes'),
+  levels: z.array(
+    object({
+      level: int,
+      label: str,
+      description: maybe(str),
+      indicators: z.array(object({ id: str, text: str })),
+    }),
+  ),
+  updated_at: time,
+});
+
+const Role = object({
+  id: str,
+  title: str,
+  department: maybe(department),
+  status: str,
+  current_profile_version: maybe(str),
+  overview: maybe(str),
+  job_description: maybe(object({ text: str, source: str, file_id: maybe(str), updated_at: time })),
+  employee_count: int,
+  updated_at: time,
+});
+
+const RoleProfile = object({
+  role_id: str,
+  title: str,
+  version: str.describe('When the agreed profile was generated (a role without one answers 404)'),
+  status: str,
+  requirements: z.array(
+    object({ skill_id: str, name: str, required_level: level, category, weight: maybe(z.number()) }),
+  ),
+});
+
+const AssessmentHistory = object({
+  cycle_id: str,
+  skill_id: str,
+  skill_name: str,
+  self_rating: maybe(level),
+  manager_rating: maybe(level),
+  final_level: maybe(level),
+  completed_at: maybe(time),
+});
+
+const PerformanceSummary = object({
+  employee_id: str,
+  period: str,
+  visibility: str,
+  goals: z.array(
+    object({
+      title: str,
+      status: z.enum(['achieved', 'at_risk', 'on_track', 'not_started']),
+      rating: z.null(),
+    }),
+  ),
+  overall_rating: z.null().describe('BCMS keeps no performance ratings'),
+  withheld_fields: z.array(str),
+  as_of: time,
+});
+
+const CatalogueItem = object({
+  id: str,
+  title: str,
+  description: maybe(str),
+  kind: str.describe('course, article, video, book, workshop or mentoring'),
+  provider: maybe(str),
+  format: maybe(str),
+  duration_minutes: maybe(int),
+  skill_ids: ids,
+  target_levels: z.array(int),
+  tags: z.array(str),
+  status: z.enum(['active', 'retired']),
+  scenario_id: maybe(str),
+  updated_at: time,
+});
+
+const LearningRecord = object({
+  id: str,
+  record_type: z.enum(['course', 'workshop', 'external']),
+  source: z.enum(['catalogue', 'external']),
+  catalogue_item_id: maybe(str),
+  title: str,
+  provider: maybe(str),
+  skill_ids: ids,
+  status: z.enum(['enrolled', 'in_progress', 'completed', 'withdrawn']),
+  progress_pct: maybe(int),
+  started_at: maybe(time),
+  completed_at: maybe(time),
+  expires_at: maybe(time),
+  due_date: maybe(date),
+});
+
+const DevelopmentPlan = object({
+  id: str,
+  employee_id: str,
+  status: str,
+  owner_id: maybe(str),
+  role_id: maybe(str),
+  role_profile_version: maybe(str),
+  start_date: maybe(date),
+  end_date: maybe(date),
+  objectives: z.array(str),
+  goals: z.array(
+    object({
+      id: str,
+      skill_id: maybe(str),
+      skill_name: maybe(str),
+      status: str,
+      from_level: int,
+      to_level: maybe(int),
+      priority: maybe(str),
+      objective: str,
+      due_date: maybe(date),
+      progress_pct: int,
+      expected_outcomes: z.array(str),
+      success_indicator_ids: ids,
+      milestones: z.array(
+        object({ title: str, due_date: maybe(date).optional(), measure: maybe(str).optional() }),
+      ),
+      actions: z.array(
+        object({
+          id: str,
+          type: str,
+          title: str,
+          description: str,
+          catalogue_item_id: maybe(str),
+          scenario_id: maybe(str),
+          status: str,
+          due_date: maybe(date),
+        }),
+      ),
+    }),
+  ),
+  source: maybe(
+    object({
+      type: z.enum(['manual', 'ai', 'ai_edited']),
+      draft_id: maybe(str).optional(),
+      model: maybe(str).optional(),
+      prompt_version: maybe(str).optional(),
+    }),
+  ),
+  created_at: time,
+  updated_at: time,
+});
+
+const TalentAssessment = object({
+  id: str,
+  type: str,
+  subject: object({ type: z.literal('employee'), id: str }),
+  role_id: str,
+  role_profile_version: str,
+  status: str,
+  rubric_version: time.describe('The rubric is fixed when the assessment is given'),
+  rubric: z.array(
+    object({
+      row_id: str,
+      skill_id: str,
+      required_level: maybe(int),
+      score: maybe(z.number()),
+      score_source: maybe(str),
+    }),
+  ),
+  library_item_ids: ids,
+  created_by: maybe(str).describe("Null once the assessor's account is deleted"),
+  title: str,
+  objectives: z.array(str),
+});
+
+const itemType = z.enum(['situational_judgement', 'scenario']);
+
+const AssessmentResponse = object({
+  item_id: str,
+  library_item_id: str,
+  item_type: itemType,
+  response_text: maybe(str),
+  file_ids: ids,
+  submitted_at: time,
+  respondent: z.literal('subject'),
+  selected_option_key: maybe(str),
+  rating: maybe(z.number()),
+});
+
+const AssessmentItem = object({
+  library_item_id: str,
+  type: itemType,
+  title: str,
+  stem: str,
+  skill_ids: ids,
+  target_level: maybe(int),
+  expected_indicator_ids: ids,
+  options: maybe(z.array(object({ option_key: str, text: str, score: int, indicator_ids: ids }))).describe(
+    'Null for a written question. A correct option scores 5, the others 1.',
+  ),
+  marking_guide: z.array(z.unknown()).describe('Always empty: a written question has its rubric as text'),
+  rubric: str.optional().describe("A written question's marking guide, as text"),
+  respondent: z.literal('subject'),
+});
+
+const evidenceFile = object({ id: str, name: str, mime: str, size: int });
+
+const Evidence = object({
+  id: str,
+  employee_id: str,
+  assessment_id: str,
+  skill_id: maybe(str).describe('The first of skill_ids; null if every skill it backed was removed'),
+  skill_ids: ids,
+  title: str,
+  kind: str,
+  note: maybe(str),
+  file: maybe(evidenceFile),
+  files: z.array(evidenceFile),
+  status: z.enum(['verified', 'more_evidence', 'not_verified', 'awaiting_review']),
+  submitted_at: time,
+});
+
+const ErrorAnswer = object({
+  error: object({ code: str, message: str, details: z.unknown().optional() }),
+});
+
+/**
+ * Every route of the AI router, in its order there. `answer` names the schema of a 200 answer;
+ * `feature` is the organisation feature the route needs.
+ */
+export const AI_OPERATIONS = [
+  { id: 'BE-090', path: '/openapi.json', summary: 'This document', public: true },
+  { id: 'BE-004', path: '/me', summary: 'The caller', answer: ['Me', Me] },
+  {
+    id: 'BE-010',
+    path: '/employees/{id}',
+    params: idParams,
+    summary: 'An employee',
+    answer: ['Employee', Employee],
+  },
+  {
+    id: 'BE-030',
+    path: '/employees/{id}/capabilities',
+    params: idParams,
+    feature: 'assessments',
+    summary: "An employee's skill levels",
+    answer: ['CapabilityPage', page(Capability)],
+  },
+  {
+    id: 'BE-031',
+    path: '/employees/{id}/assessment-history',
+    params: idParams,
+    feature: 'assessments',
+    summary: "An employee's capability assessments, one row per skill",
+    answer: ['AssessmentHistoryPage', page(AssessmentHistory)],
+  },
+  {
+    id: 'BE-032',
+    path: '/employees/{id}/performance-summary',
+    params: idParams,
+    summary: "An employee's goals",
+    answer: ['PerformanceSummary', PerformanceSummary],
+  },
+  {
+    id: 'BE-070',
+    path: '/evidence/{id}',
+    params: idParams,
+    feature: 'assessments',
+    summary: 'Capability assessment evidence',
+    answer: ['Evidence', Evidence],
+  },
+  {
+    id: 'BE-071',
+    path: '/files/{id}/content',
+    params: idParams,
+    feature: 'assessments',
+    summary: 'An evidence file, streamed',
+    file: true,
+  },
+  {
+    id: 'BE-011',
+    path: '/managers/{id}/direct-reports',
+    params: idParams,
+    summary: "A manager's direct reports (the id is the manager's employee id)",
+    answer: ['DirectReportPage', page(DirectReport)],
+  },
+  {
+    id: 'BE-012',
+    path: '/org/units',
+    query: orgUnitsQuery,
+    permission: 'structure.view',
+    summary: 'The organisation and its departments',
+    answer: ['OrgUnitPage', page(OrgUnit)],
+  },
+  {
+    id: 'BE-020',
+    path: '/framework/levels',
+    summary: "The organisation's level framework",
+    answer: ['FrameworkLevelPage', page(FrameworkLevel)],
+  },
+  {
+    id: 'BE-021, BE-026',
+    path: '/skills',
+    query: skillsQuery,
+    summary: 'The skills library',
+    answer: ['SkillPage', page(Skill)],
+  },
+  {
+    id: 'BE-022',
+    path: '/skills/{skillId}',
+    params: skillParams,
+    summary: 'A skill, with what each level looks like (the skill key, URL-encoded)',
+    answer: ['Skill', Skill],
+  },
+  {
+    id: 'BE-050',
+    path: '/development-plans',
+    query: plansQuery,
+    feature: 'ld_library',
+    summary: "An employee's development plans",
+    answer: ['DevelopmentPlanPage', page(DevelopmentPlan)],
+  },
+  {
+    id: 'BE-051',
+    path: '/development-plans/{id}',
+    params: idParams,
+    feature: 'ld_library',
+    summary: 'A development plan',
+    answer: ['DevelopmentPlan', DevelopmentPlan],
+  },
+  {
+    id: 'BE-040',
+    path: '/learning/catalogue',
+    query: catalogueQuery,
+    feature: 'ld_library',
+    summary: 'The learning library',
+    answer: ['CatalogueItemPage', page(CatalogueItem)],
+  },
+  {
+    id: 'BE-041',
+    path: '/learning/catalogue/{id}',
+    params: idParams,
+    feature: 'ld_library',
+    summary: 'A learning library resource',
+    answer: ['CatalogueItem', CatalogueItem],
+  },
+  {
+    id: 'BE-042',
+    path: '/employees/{id}/learning-records',
+    params: idParams,
+    feature: 'ld_library',
+    summary: "An employee's training",
+    answer: ['LearningRecordPage', page(LearningRecord)],
+  },
+  { id: 'BE-025', path: '/roles', query: rolesQuery, summary: 'Job roles', answer: ['RolePage', page(Role)] },
+  { id: 'BE-024', path: '/roles/{id}', params: idParams, summary: 'A job role', answer: ['Role', Role] },
+  {
+    id: 'BE-023',
+    path: '/roles/{id}/profile',
+    params: idParams,
+    query: profileQuery,
+    summary: "A job role's skills profile",
+    answer: ['RoleProfile', RoleProfile],
+  },
+  {
+    id: 'BE-060',
+    path: '/talent/assessments/{id}',
+    params: idParams,
+    feature: 'talent_assessment',
+    summary: 'A talent assessment and its rubric',
+    answer: ['TalentAssessment', TalentAssessment],
+  },
+  {
+    id: 'BE-061',
+    path: '/talent/assessments/{id}/responses',
+    params: idParams,
+    feature: 'talent_assessment',
+    summary: "A talent assessment's submitted responses",
+    answer: ['AssessmentResponsePage', page(AssessmentResponse)],
+  },
+  {
+    id: 'BE-068',
+    path: '/talent/assessments/{id}/items',
+    params: idParams,
+    feature: 'talent_assessment',
+    summary: "A talent assessment's questions, with the answer key",
+    answer: ['AssessmentItemPage', page(AssessmentItem)],
+  },
+];
+
+function jsonSchema(schema, io = 'output') {
+  const { $schema: _drop, ...rest } = z.toJSONSchema(schema, { target: 'draft-2020-12', io });
+  return rest;
+}
+
+function parameters(op) {
+  return [
+    ['path', op.params],
+    ['query', op.query],
+  ].flatMap(([where, schema]) => {
+    if (!schema) return [];
+    const { properties = {}, required = [] } = jsonSchema(schema, 'input');
+    return Object.entries(properties).map(([name, s]) => ({
+      name,
+      in: where,
+      required: where === 'path' || required.includes(name),
+      schema: s,
+    }));
+  });
+}
+
+const errorReply = (description) => ({
+  description,
+  content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } },
+});
+
+function operation(op) {
+  const responses = {
+    200: op.file
+      ? {
+          description: 'The file, with its own content type',
+          content: { 'application/octet-stream': { schema: { type: 'string', format: 'binary' } } },
+        }
+      : {
+          description: 'OK',
+          content: {
+            'application/json': {
+              schema: op.answer ? { $ref: `#/components/schemas/${op.answer[0]}` } : { type: 'object' },
+            },
+          },
+        },
+  };
+  if (op.params || op.query) responses[400] = errorReply('A path or query value is not valid');
+  if (!op.public) {
+    responses[401] = errorReply('No valid sign-in token');
+    responses[403] = errorReply(
+      [
+        'The caller has no organisation (a super admin)',
+        op.feature && `the organisation's plan does not include ${op.feature} (FEATURE_NOT_ENABLED)`,
+        op.permission && `the caller lacks ${op.permission}`,
+      ]
+        .filter(Boolean)
+        .join(', or '),
+    );
+  }
+  if (op.params) responses[404] = errorReply('Not found, or not visible to the caller');
+  return {
+    operationId: op.id.split(',')[0].trim(),
+    summary: `${op.id}: ${op.summary}`,
+    ...(op.public ? { security: [] } : {}),
+    ...(op.feature ? { 'x-bcms-feature': op.feature } : {}),
+    ...(op.permission ? { 'x-bcms-permission': op.permission } : {}),
+    parameters: parameters(op),
+    responses,
+  };
+}
+
+let built = null;
+
+/** The OpenAPI document (built once). */
+export function aiOpenApi() {
+  if (built) return built;
+  const schemas = { Error: jsonSchema(ErrorAnswer) };
+  for (const op of AI_OPERATIONS) if (op.answer) schemas[op.answer[0]] = jsonSchema(op.answer[1]);
+  const paths = {};
+  for (const op of AI_OPERATIONS) paths[op.path] = { get: operation(op) };
+  built = {
+    openapi: '3.1.0',
+    info: {
+      title: 'BCMS data for the AI service',
+      version: '1',
+      description:
+        'Read-only data the AI service reads from BCMS. Every call except this document needs a ' +
+        "BCMS sign-in token for a user in an organisation; answers depend on that user's permissions. " +
+        'Field names are snake_case. The BE-xxx numbers are the AI service endpoint registry ids.',
+    },
+    servers: [{ url: '/api/ai/v1' }],
+    security: [{ bearerAuth: [] }],
+    paths,
+    components: {
+      securitySchemes: {
+        bearerAuth: {
+          type: 'http',
+          scheme: 'bearer',
+          bearerFormat: 'JWT',
+          description: 'A BCMS access token',
+        },
+      },
+      schemas,
+    },
+  };
+  return built;
+}
+
+const matchers = AI_OPERATIONS.filter((op) => op.answer).map((op) => ({
+  pattern: new RegExp(`^/api/ai/v1${op.path.replace(/\{[^}]+\}/g, '[^/]+')}$`),
+  schema: op.answer[1],
+}));
+
+/** The schema of a 200 answer to `GET <url>` on /api/ai/v1, or null for a route not described. */
+export function answerSchemaFor(method, url) {
+  if (method !== 'GET') return null;
+  const path = url.split('?')[0];
+  return matchers.find((m) => m.pattern.test(path))?.schema ?? null;
+}
