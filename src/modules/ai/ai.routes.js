@@ -16,12 +16,20 @@ import {
 } from './ai.schemas.js';
 import { plansQuery } from '../developmentPlans/developmentPlans.schemas.js';
 import * as controller from './ai.controller.js';
+import { aiOpenApi } from './ai.openapi.js';
 
 /**
  * Read-only data for the AI service, mounted at /api/ai/v1 (not under /api/v1, where /roles already
  * means access roles). The BE-xxx numbers are the AI service's names for these endpoints.
  */
 export const aiRouter = Router();
+
+// BE-090  GET /api/ai/v1/openapi.json  (no sign-in: the description of these routes, for contract tests)
+aiRouter.get('/openapi.json', (_req, res) => {
+  res.set('Cache-Control', 'public, max-age=300');
+  res.set('X-API-Version', '1');
+  res.json(aiOpenApi());
+});
 
 aiRouter.use(authenticate);
 aiRouter.use((req, res, next) => {
