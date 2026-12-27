@@ -7,6 +7,7 @@ import { canViewAll, STAGES } from './vacancies.service.js';
 import { WRITTEN, WRITTEN_MAX_SCORE } from '../../lib/assessmentOptions.js';
 import { usable, versionToGive, snapshots, passMarkOf } from './assessmentVersions.js';
 import { eventsOf, logEvent, presentEvents } from './assessmentEvents.js';
+import { interviewEventsOf, presentInterviewEvents } from './interviewEvents.js';
 
 const CLOSED = ['hired', 'rejected', 'withdrawn'];
 const MOVABLE = ['new', 'screening', 'assessment', 'interview', 'offer'];
@@ -260,9 +261,10 @@ export async function get(auth, id) {
     }),
     prisma.candidateInterview.findMany({ where: { applicationId: id }, orderBy: { createdAt: 'desc' } }),
   ]);
-  const [taken, events] = await Promise.all([
+  const [taken, events, interviewEvents] = await Promise.all([
     asTakenByAttempt(assessments),
     eventsOf(assessments.map((c) => c.id)),
+    interviewEventsOf(interviews.map((i) => i.id)),
   ]);
   return {
     ...presentRow(a),
@@ -306,7 +308,11 @@ export async function get(auth, id) {
       // What happened during the attempt, and the camera log (times only, never scored).
       ...presentEvents(c, events, a.vacancy.camera ?? 'off'),
     })),
-    interviews: interviews.map((i) => presentInterview(i, a.vacancy.interviewPassMark ?? null)),
+    interviews: interviews.map((i) => ({
+      ...presentInterview(i, a.vacancy.interviewPassMark ?? null),
+      // What happened on the interview link, and the camera log (times only, never scored).
+      ...presentInterviewEvents(i, interviewEvents, a.vacancy.camera ?? 'off'),
+    })),
   };
 }
 
@@ -774,6 +780,45 @@ export async function giveExtraTime(auth, id, candidateAssessmentId, { minutes, 
     byId: auth.userId,
     byName: extraTime.at(-1).byName,
   });
+  return { application: await get(auth, id) };
+}
+
+/**
+ * Lets the candidate answer a written interview without the camera the vacancy requires (for example
+ * as a reasonable adjustment). Only while it is not submitted; once per interview.
+ */
+export async function waiveInterviewCamera(auth, id, interviewId, { reason }) {
+  need(auth, 'recruitment.manage');
+  const a = await find(auth, id);
+  open(a);
+  if (a.vacancy.camera !== 'required') {
+    throw new AppError(422, 'CAMERA_NOT_REQUIRED', 'This vacancy does not require the camera');
+  }
+  const i = await prisma.candidateInterview.findFirst({
+    where: { id: interviewId, applicationId: id },
+    select: { id: true, submittedAt: true },
+  });
+  if (!i) throw AppError.notFound('Interview not found');
+  if (i.submittedAt) {
+    throw new AppError(409, 'ALREADY_SUBMITTED', 'The candidate has already sent this interview');
+  }
+  const waived = await prisma.candidateInterviewEvent.findFirst({
+    where: { candidateInterviewId: i.id, kind: 'camera', type: 'waived' },
+    select: { id: true },
+  });
+  if (waived)
+    throw new AppError(409, 'ALREADY_WAIVED', 'The candidate may already continue without the camera');
+  await prisma.candidateInterviewEvent.create({
+    data: {
+      candidateInterviewId: i.id,
+      kind: 'camera',
+      type: 'waived',
+      note: reason,
+      byId: auth.userId,
+      byName: await actorName(auth.userId),
+    },
+  });
+  await addNote(auth, id, 'note', `Allowed the written interview without the camera: ${reason}`);
   return { application: await get(auth, id) };
 }
 

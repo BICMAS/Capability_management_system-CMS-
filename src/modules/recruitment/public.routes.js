@@ -16,6 +16,12 @@ import {
   CANDIDATE_CAMERA_EVENTS,
   logEvent,
 } from './assessmentEvents.js';
+import {
+  addInterviewEvent,
+  CANDIDATE_INTERVIEW_EVENTS,
+  INTERVIEW_REQUESTS,
+  logInterviewEvent,
+} from './interviewEvents.js';
 import { WRITTEN } from '../../lib/assessmentOptions.js';
 import { asGiven } from './assessmentVersions.js';
 import * as cvBank from './cvBank.service.js';
@@ -442,6 +448,8 @@ async function candidateInterview(token) {
   const i = await prisma.candidateInterview.findUnique({
     where: { tokenHash: hashOf(token) },
     include: {
+      // HR's camera waiver, if any.
+      events: { where: { kind: 'camera', type: 'waived' }, select: { id: true }, take: 1 },
       application: {
         select: {
           id: true,
@@ -457,7 +465,7 @@ async function candidateInterview(token) {
   return i;
 }
 
-// GET /public/interviews/:token -> { organisation, vacancy, state, expiresAt, questions }
+// GET /public/interviews/:token -> { organisation, vacancy, camera, cameraWaived, candidate, state, expiresAt, questions }
 publicRecruitmentRouter.get(
   '/interviews/:token',
   reads,
@@ -468,6 +476,8 @@ publicRecruitmentRouter.get(
       organisation: i.application.vacancy.organisation.name,
       vacancy: i.application.vacancy.title,
       camera: i.application.vacancy.camera,
+      // HR let this candidate take part without the camera the vacancy requires.
+      cameraWaived: Boolean(i.events?.length),
       candidate: firstNameOf(i.application.fullName),
       state: i.submittedAt ? 'submitted' : i.expiresAt <= new Date() ? 'expired' : 'open',
       expiresAt: i.expiresAt,
@@ -499,12 +509,65 @@ publicRecruitmentRouter.post(
       data: { answers, consentAt: new Date(), submittedAt: new Date() },
     });
     if (!done.count) throw new AppError(409, 'ALREADY_SUBMITTED', 'You have already sent your answers');
+    await logInterviewEvent(i.id, 'attempt', 'submitted');
     await tellRecruiters(i.application.organisationId, i.application.vacancyId, {
       kind: 'candidate_interview_completed',
       title: `${i.application.fullName} answered the interview questions`,
       link: `/recruitment/applications/${i.application.id}`,
     });
     res.json({ submitted: true });
+  },
+);
+
+/** The candidate's interview, if it still takes events: not submitted and not expired. */
+async function loggingInterview(token) {
+  const i = await candidateInterview(token);
+  if (i.submittedAt) throw new AppError(409, 'ALREADY_SUBMITTED', 'You have already sent your answers');
+  if (i.expiresAt <= new Date()) throw new AppError(410, 'LINK_EXPIRED', 'This link has expired');
+  return i;
+}
+
+/** Tells the hiring team about a candidate's request, with their message. */
+async function tellAboutRequest(i, type, note) {
+  const what = INTERVIEW_REQUESTS[type];
+  if (!what) return;
+  await tellRecruiters(i.application.organisationId, i.application.vacancyId, {
+    kind: 'candidate_interview_request',
+    title: `${i.application.fullName} ${what} the interview for ${i.application.vacancy.title}`,
+    body: note || null,
+    link: `/recruitment/applications/${i.application.id}`,
+  });
+}
+
+// POST /public/interviews/:token/events { type: opened|technical_issue|reschedule_requested|consent_declined, note? } -> 204
+// What the candidate's interview page reports for HR; requests are also sent to the hiring team.
+publicRecruitmentRouter.post(
+  '/interviews/:token/events',
+  logs,
+  validate({ params: tokenParams, body: eventBody(CANDIDATE_INTERVIEW_EVENTS) }),
+  async (req, res) => {
+    const i = await loggingInterview(req.validated.params.token);
+    await addInterviewEvent(i.id, 'attempt', req.body.type, req.body.note);
+    await tellAboutRequest(i, req.body.type, req.body.note);
+    res.status(204).end();
+  },
+);
+
+// POST /public/interviews/:token/camera { type: agreed|on|off|alternative_requested, note? } -> 204
+// The interview's camera log: times only, never images, and never scored. 422 CAMERA_OFF when the
+// vacancy does not use the camera.
+publicRecruitmentRouter.post(
+  '/interviews/:token/camera',
+  logs,
+  validate({ params: tokenParams, body: eventBody(CANDIDATE_CAMERA_EVENTS) }),
+  async (req, res) => {
+    const i = await loggingInterview(req.validated.params.token);
+    if (i.application.vacancy.camera === 'off') {
+      throw new AppError(422, 'CAMERA_OFF', 'This interview does not use the camera');
+    }
+    await addInterviewEvent(i.id, 'camera', req.body.type, req.body.note);
+    await tellAboutRequest(i, req.body.type, req.body.note);
+    res.status(204).end();
   },
 );
 

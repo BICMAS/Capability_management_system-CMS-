@@ -61,13 +61,21 @@ const present = (e) => ({
  * and every on/off).
  */
 export function presentEvents(c, rows, policy) {
-  const mine = rows.filter((e) => e.candidateAssessmentId === c.id);
+  return presentLog(
+    c.createdAt,
+    rows.filter((e) => e.candidateAssessmentId === c.id),
+    policy,
+  );
+}
+
+/** A link's events for HR, starting with the invitation, and its camera log (also for interviews). */
+export function presentLog(invitedAt, mine, policy) {
   const camera = mine.filter((e) => e.kind === 'camera');
   const waiver = camera.find((e) => e.type === 'waived');
   const switches = camera.filter((e) => e.type === 'on' || e.type === 'off');
   return {
     events: [
-      { type: 'invited', at: c.createdAt, note: null, by: null },
+      { type: 'invited', at: invitedAt, note: null, by: null },
       ...mine.filter((e) => e.kind === 'attempt').map(present),
     ],
     camera: {

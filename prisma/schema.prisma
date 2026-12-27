@@ -1504,10 +1504,32 @@ model CandidateInterview {
   submittedAt   DateTime? @map("submitted_at")
   createdAt     DateTime  @default(now()) @map("created_at")
 
-  application Application @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  application Application               @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  events      CandidateInterviewEvent[]
 
   @@index([applicationId])
   @@map("candidate_interviews")
+}
+
+/// What happened during a candidate's written interview, for HR: the link (opened, a problem
+/// reported, a reschedule or another way to take part asked for, submitted) and the camera (agreed,
+/// on, off, waived...). Times and short notes only: never images, video or audio, and never scored.
+model CandidateInterviewEvent {
+  id                   String   @id @default(uuid()) @db.Uuid
+  candidateInterviewId String   @map("candidate_interview_id") @db.Uuid
+  // attempt | camera
+  kind                 String
+  type                 String
+  note                 String?
+  // The person, for events HR caused (null: the candidate or BCMS).
+  byId                 String?  @map("by_id") @db.Uuid
+  byName               String?  @map("by_name")
+  createdAt            DateTime @default(now()) @map("created_at")
+
+  candidateInterview CandidateInterview @relation(fields: [candidateInterviewId], references: [id], onDelete: Cascade)
+
+  @@index([candidateInterviewId, createdAt])
+  @@map("candidate_interview_events")
 }
 
 /// Candidates who agreed to be kept on file. Deleted automatically when consent expires.
