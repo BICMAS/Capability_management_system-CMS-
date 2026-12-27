@@ -34,6 +34,8 @@ export function presentQuestion(q, index) {
     difficulty: q.difficulty,
     difficultyLabel: labelOf(DIFFICULTY_LEVELS, q.difficulty),
     rubric: q.rubric,
+    // Where it came from (AI draft or master template); null when written by a person here.
+    origin: q.origin ?? null,
     options: q.options.map((o) => ({ ...o, label: o.isCorrect ? `(correct) ${o.text}` : o.text })),
     // The approver's decision on this question in the current review (null: not reviewed).
     review: q.reviewDecision
@@ -230,6 +232,7 @@ export async function create(auth, { templateId, jobRoleIds = [], ...data }) {
   const roles = await roleLinks(auth, jobRoleIds);
   let base = data;
   let questions = [];
+  let templateName = null;
   if (templateId) {
     const t = await prisma.assessmentTemplate.findUnique({
       where: { id: templateId },
@@ -249,6 +252,7 @@ export async function create(auth, { templateId, jobRoleIds = [], ...data }) {
       passMark: data.passMark ?? null,
     };
     questions = t.questions;
+    templateName = t.name;
   } else {
     for (const field of ['name', 'assessmentType', 'roleFamily', 'targetProficiency']) {
       if (!data[field]) throw AppError.badRequest(`${field} is required unless you start from a template`);
@@ -277,6 +281,7 @@ export async function create(auth, { templateId, jobRoleIds = [], ...data }) {
           competency: q.competency,
           difficulty: q.difficulty,
           rubric: q.rubric,
+          origin: { kind: 'template', source: `${templateName} ${questionCode(position)}` },
           options: {
             create: [...q.options]
               .sort((x, y) => x.position - y.position)
@@ -374,6 +379,8 @@ export async function addQuestion(auth, id, q) {
       competency: competencyOf(a, q.competency),
       difficulty: q.difficulty,
       rubric: q.rubric ?? '',
+      // Set when it is added (an AI draft, for example); editing the question keeps it.
+      ...(q.origin && { origin: q.origin }),
       options: { create: optionRows(q.options) },
     },
   });
@@ -706,6 +713,8 @@ export async function copy(auth, id) {
           competency: q.competency,
           difficulty: q.difficulty,
           rubric: q.rubric,
+          // Keeps where each question came from.
+          ...(q.origin && { origin: q.origin }),
           options: {
             create: q.options.map((o, i) => ({ position: i, text: o.text, isCorrect: o.isCorrect })),
           },

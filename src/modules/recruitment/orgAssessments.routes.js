@@ -90,7 +90,22 @@ r.post('/:id/copy', validate({ params: idParams }), async (req, res) => {
 });
 
 // Questions
-r.post('/:id/questions', validate({ params: idParams, body: createQuestionSchema }), async (req, res) => {
+// Where a new question came from (AI draft or master template), kept for review and audit.
+const originSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('ai'),
+    model: z.string().trim().min(1, 'Name the model').max(100),
+    promptVersion: z.string().trim().max(50).default(''),
+    generatedAt: z.iso.datetime({ error: 'generatedAt must be an ISO date and time' }),
+    draftId: z.string().trim().max(100).default(''),
+    source: z.string().trim().max(1000).default(''),
+  }),
+  z.object({ kind: z.literal('template'), source: z.string().trim().max(300).default('') }),
+]);
+const orgQuestionSchema = z.intersection(createQuestionSchema, z.object({ origin: originSchema.optional() }));
+
+// POST /org-assessments/:id/questions { ...question, origin? } -> { question }
+r.post('/:id/questions', validate({ params: idParams, body: orgQuestionSchema }), async (req, res) => {
   res.status(201).json({ question: await service.addQuestion(req.auth, req.validated.params.id, req.body) });
 });
 r.put(
