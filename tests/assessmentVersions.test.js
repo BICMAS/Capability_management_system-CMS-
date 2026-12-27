@@ -12,6 +12,7 @@ vi.mock('../src/lib/prisma.js', () => {
     update: vi.fn(),
     updateMany: vi.fn(),
     delete: vi.fn(),
+    deleteMany: vi.fn(),
   });
   return {
     prisma: {
@@ -105,7 +106,9 @@ const snapshot = {
 
 beforeEach(() => {
   vi.resetAllMocks();
-  prisma.$transaction.mockImplementation(async (ops) => Promise.all(ops));
+  prisma.$transaction.mockImplementation(async (ops) =>
+    typeof ops === 'function' ? ops(prisma) : Promise.all(ops),
+  );
   prisma.orgAssessment.updateMany.mockResolvedValue({ count: 1 });
   prisma.orgAssessment.findUnique.mockResolvedValue(assessment());
   prisma.orgAssessmentQuestion.findMany.mockResolvedValue([question]);
@@ -175,6 +178,89 @@ describe('assessment versions', () => {
     prisma.orgAssessment.findFirst.mockResolvedValue(assessment({ status: 'draft' }));
     const res = await request(app).post(`/api/v1/org-assessments/${A}/revise`).set(headers);
     expect(res.status).toBe(409);
+  });
+
+  it('discards a revision, putting back the approved version with the same question ids', async () => {
+    const headers = signIn();
+    prisma.orgAssessment.findFirst.mockResolvedValue(
+      assessment({ status: 'returned', version: 2, name: 'Screening v3' }),
+    );
+    prisma.orgAssessmentVersion.findUnique.mockResolvedValue({
+      snapshot: {
+        ...snapshot,
+        assessmentType: 'TECHNICAL',
+        roleFamily: 'ENGINEERING',
+        targetProficiency: 'PROFICIENT',
+        competencies: ['Planning'],
+        questions: [{ ...question, origin: { kind: 'template', source: 'Core Q01' } }],
+      },
+    });
+    const res = await request(app).post(`/api/v1/org-assessments/${A}/discard-revision`).set(headers);
+    expect(res.status).toBe(200);
+    expect(prisma.orgAssessmentVersion.findUnique.mock.calls[0][0].where).toEqual({
+      assessmentId_version: { assessmentId: A, version: 2 },
+    });
+    const restored = prisma.orgAssessment.updateMany.mock.calls[0][0];
+    expect(restored.where).toEqual({ id: A, status: 'returned', version: 2 });
+    expect(restored.data).toMatchObject({
+      name: 'Screening',
+      passMark: 70,
+      status: 'approved',
+      returnNote: null,
+    });
+    expect(prisma.orgAssessmentQuestion.deleteMany).toHaveBeenCalledWith({ where: { assessmentId: A } });
+    expect(prisma.orgAssessmentQuestion.createMany.mock.calls[0][0].data).toEqual([
+      {
+        id: Q,
+        assessmentId: A,
+        position: 0,
+        title: 'Deadlines',
+        text: 'Two clients need proposals by Friday. What do you do first?',
+        responseType: 'MULTIPLE_CHOICE',
+        competency: 'Planning',
+        difficulty: 'BASIC',
+        rubric: '',
+        origin: { kind: 'template', source: 'Core Q01' },
+      },
+    ]);
+    expect(prisma.orgAssessmentOption.createMany.mock.calls[0][0].data).toEqual([
+      { id: 'o1', questionId: Q, position: 0, text: 'Agree new dates', isCorrect: true },
+      { id: 'o2', questionId: Q, position: 1, text: 'Work the weekend', isCorrect: false },
+    ]);
+    // Nothing new is saved as a version.
+    expect(prisma.orgAssessmentVersion.create).not.toHaveBeenCalled();
+  });
+
+  it('discards only a revision that is not in review', async () => {
+    const headers = signIn();
+    const url = `/api/v1/org-assessments/${A}/discard-revision`;
+    prisma.orgAssessment.findFirst.mockResolvedValue(assessment({ status: 'draft', version: 0 }));
+    const first = await request(app).post(url).set(headers);
+    expect(first.status).toBe(409);
+    expect(first.body.error.code).toBe('NOT_A_REVISION');
+    prisma.orgAssessment.findFirst.mockResolvedValue(assessment({ status: 'approved', version: 2 }));
+    expect((await request(app).post(url).set(headers)).body.error.code).toBe('NOT_A_REVISION');
+    prisma.orgAssessment.findFirst.mockResolvedValue(assessment({ status: 'awaiting_approval', version: 2 }));
+    expect((await request(app).post(url).set(headers)).body.error.code).toBe('IN_REVIEW');
+    expect(prisma.orgAssessmentQuestion.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('changes nothing when someone else changed the revision first', async () => {
+    const headers = signIn();
+    prisma.orgAssessment.findFirst.mockResolvedValue(assessment({ status: 'draft', version: 1 }));
+    prisma.orgAssessmentVersion.findUnique.mockResolvedValue({ snapshot });
+    prisma.orgAssessment.updateMany.mockResolvedValue({ count: 0 });
+    const res = await request(app).post(`/api/v1/org-assessments/${A}/discard-revision`).set(headers);
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('CHANGED');
+    expect(prisma.orgAssessmentQuestion.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('needs recruitment.manage', async () => {
+    const headers = signIn(['recruitment.view']);
+    prisma.orgAssessment.findFirst.mockResolvedValue(assessment({ status: 'draft', version: 1 }));
+    const res = await request(app).post(`/api/v1/org-assessments/${A}/discard-revision`).set(headers);
+    expect(res.status).toBe(403);
   });
 
   it('lists the versions, newest first', async () => {
