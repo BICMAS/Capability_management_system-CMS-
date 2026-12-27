@@ -1488,6 +1488,10 @@ model CandidateInterview {
   questions     Json
   // { [questionId]: text }
   answers       Json      @default("{}")
+  // A person's marks for the answers: { [questionId]: { score 0-5, maxScore, comment, scoredById, scoredByName, scoredAt } }
+  scores        Json      @default("{}")
+  // 0-100 once every answer is marked (unanswered questions score 0); null until then.
+  score         Int?
   consentAt     DateTime? @map("consent_at")
   submittedAt   DateTime? @map("submitted_at")
   createdAt     DateTime  @default(now()) @map("created_at")

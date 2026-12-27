@@ -57,6 +57,7 @@ const listSelect = {
       hiringManagerUserId: true,
       createdById: true,
       camera: true,
+      interviewPassMark: true,
       assessment: { select: { passMark: true, version: true, approvedPassMark: true } },
     },
   },
@@ -297,14 +298,7 @@ export async function get(auth, id) {
       // What happened during the attempt, and the camera log (times only, never scored).
       ...presentEvents(c, events, a.vacancy.camera ?? 'off'),
     })),
-    interviews: interviews.map((i) => ({
-      id: i.id,
-      state: i.submittedAt ? 'submitted' : i.expiresAt <= new Date() ? 'expired' : 'invited',
-      invitedAt: i.createdAt,
-      expiresAt: i.expiresAt,
-      submittedAt: i.submittedAt,
-      questions: i.questions.map((q) => ({ ...q, answer: i.answers?.[q.id] ?? null })),
-    })),
+    interviews: interviews.map((i) => presentInterview(i, a.vacancy.interviewPassMark ?? null)),
   };
 }
 
@@ -911,6 +905,98 @@ export async function markWritten(auth, id, candidateAssessmentId, questionId, {
     await prisma.application.update({ where: { id }, data: { assessmentScore: total } });
     await addNote(auth, id, 'note', `Written answers marked: the assessment scores ${total}%`);
   }
+  return get(auth, id);
+}
+
+/** The interview's questions that were answered and still need a mark. */
+const interviewToMark = (i, scores = i.scores ?? {}) =>
+  i.questions.filter((q) => String(i.answers?.[q.id] ?? '').trim() && !scores[q.id]);
+
+/** 0-100: each question counts the same, marked out of 5; unanswered questions score 0. */
+const interviewScoreOf = (i, scores) =>
+  i.questions.length
+    ? Math.round(
+        (i.questions.reduce((sum, q) => sum + (scores[q.id]?.score ?? 0) / WRITTEN_MAX_SCORE, 0) /
+          i.questions.length) *
+          100,
+      )
+    : 0;
+
+function presentInterview(i, passMark) {
+  const scores = i.scores ?? {};
+  const score = i.score ?? null;
+  return {
+    id: i.id,
+    state: i.submittedAt ? 'submitted' : i.expiresAt <= new Date() ? 'expired' : 'invited',
+    invitedAt: i.createdAt,
+    expiresAt: i.expiresAt,
+    submittedAt: i.submittedAt,
+    questions: i.questions.map((q) => {
+      const m = scores[q.id];
+      return {
+        ...q,
+        answer: i.answers?.[q.id] ?? null,
+        maxScore: WRITTEN_MAX_SCORE,
+        mark: m
+          ? {
+              score: m.score,
+              maxScore: m.maxScore,
+              comment: m.comment || null,
+              scoredById: m.scoredById ?? null,
+              scoredByName: m.scoredByName ?? null,
+              scoredAt: m.scoredAt,
+            }
+          : null,
+      };
+    }),
+    // Null until every answer is marked.
+    score,
+    passed: passedOf(score, passMark),
+    awaitingMarking: i.submittedAt ? interviewToMark(i).length : 0,
+  };
+}
+
+/**
+ * Marks one interview answer 0-5. Once every answered question is marked, the interview scores
+ * 0-100 (each question counts the same; unanswered ones score 0), against the vacancy's interview
+ * pass mark.
+ */
+export async function markInterviewAnswer(auth, id, interviewId, questionId, { score, comment }) {
+  need(auth, 'recruitment.manage');
+  await find(auth, id);
+  const i = await prisma.candidateInterview.findFirst({
+    where: { id: interviewId, applicationId: id },
+    select: { id: true, questions: true, answers: true, scores: true, submittedAt: true },
+  });
+  if (!i) throw AppError.notFound('Interview not found');
+  if (!i.submittedAt)
+    throw new AppError(409, 'NOT_SUBMITTED', 'The candidate has not submitted this interview yet');
+  if (!i.questions.some((q) => q.id === questionId)) throw AppError.notFound('Interview question not found');
+  if (!String(i.answers?.[questionId] ?? '').trim()) {
+    throw new AppError(422, 'NOT_ANSWERED', 'The candidate did not answer this question, so it scores 0');
+  }
+  const before = i.scores ?? {};
+  const scores = {
+    ...before,
+    [questionId]: {
+      score,
+      maxScore: WRITTEN_MAX_SCORE,
+      comment,
+      scoredById: auth.userId,
+      scoredByName: await actorName(auth.userId),
+      scoredAt: new Date().toISOString(),
+    },
+  };
+  const total = interviewToMark(i, scores).length ? null : interviewScoreOf(i, scores);
+  // Only if nobody else marked meanwhile, so no mark is lost.
+  const done = await prisma.candidateInterview.updateMany({
+    where: { id: i.id, scores: { equals: before } },
+    data: { scores, score: total },
+  });
+  if (!done.count)
+    throw new AppError(409, 'CHANGED', 'Someone else marked this interview just now; reload and try again');
+  if (total !== null)
+    await addNote(auth, id, 'note', `Interview answers marked: the interview scores ${total}%`);
   return get(auth, id);
 }
 
