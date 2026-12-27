@@ -406,12 +406,13 @@ const ROLE_STATUSES = {
 };
 
 /**
- * BE-025: job roles. With structure.view, every one in the organisation; otherwise the caller's own
- * job role and their direct reports' (as GET /roles/:id).
+ * BE-025: job roles. With structure.view, or a service token (BE-003, the AI service's index feed),
+ * every one in the organisation; otherwise the caller's own job role and their direct reports' (as
+ * GET /roles/:id).
  */
 export async function getRoles(auth, query) {
   let ids;
-  if (!can(auth, 'structure.view')) {
+  if (!auth.service && !can(auth, 'structure.view')) {
     const caller = await callerEmployee(auth);
     if (!caller) return { items: [], next_cursor: null };
     const reports = await prisma.employee.findMany({

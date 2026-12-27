@@ -32,6 +32,11 @@ const envSchema = z
     // signed are still in use. It never signs.
     AI_SIGNING_KEY_PREVIOUS: z.string().optional(),
     AI_TOKEN_ISSUER: z.string().min(1).default('bcms'),
+    // The AI service's own credentials at POST /api/ai/v1/oauth/token (BE-002, BE-003). Unset: 503.
+    AI_CLIENT_ID: z.string().min(1).optional(),
+    AI_CLIENT_SECRET: z.string().min(32, 'AI_CLIENT_SECRET must be at least 32 characters').optional(),
+    // The audience of tokens BCMS issues for its own /api/ai/v1 (exchanged and service tokens).
+    AI_API_AUDIENCE: z.string().min(1).default('bcms'),
     // Who makes the video avatar: heygen (HeyGen LiveAvatar) or simli. Unset = heygen.
     AVATAR_PROVIDER: z.enum(['heygen', 'simli']).default('heygen'),
     // Simli. Without the key and a face, POST /avatar/sessions returns 503. With both _FEMALE and
@@ -62,6 +67,10 @@ const envSchema = z
     // Default: APP_URL + /auth/microsoft/callback
     MICROSOFT_REDIRECT_URI: z.string().url().optional(),
     MICROSOFT_LOGIN_URL: z.string().url().default('https://login.microsoftonline.com'),
+  })
+  .refine((e) => Boolean(e.AI_CLIENT_ID) === Boolean(e.AI_CLIENT_SECRET), {
+    path: ['AI_CLIENT_SECRET'],
+    message: 'Set AI_CLIENT_ID and AI_CLIENT_SECRET together',
   })
   .refine((e) => e.NODE_ENV !== 'production' || e.SMTP_URL, {
     path: ['SMTP_URL'],

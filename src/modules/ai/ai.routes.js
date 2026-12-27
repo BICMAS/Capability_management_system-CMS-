@@ -1,4 +1,5 @@
-import { Router } from 'express';
+import express, { Router } from 'express';
+import jwt from 'jsonwebtoken';
 
 import { validate } from '../../middleware/validate.js';
 import { FEATURE as TALENT_ASSESSMENT } from '../recruitment/common.js';
@@ -18,6 +19,7 @@ import { plansQuery } from '../developmentPlans/developmentPlans.schemas.js';
 import * as controller from './ai.controller.js';
 import { aiOpenApi } from './ai.openapi.js';
 import { aiJwks } from '../../lib/aiTokens.js';
+import { aiTokenAuth, token as oauthToken } from './oauth.js';
 
 /**
  * Read-only data for the AI service, mounted at /api/ai/v1 (not under /api/v1, where /roles already
@@ -39,13 +41,51 @@ aiRouter.get('/.well-known/jwks.json', (_req, res) => {
   res.json(aiJwks());
 });
 
-aiRouter.use(authenticate);
+// BE-002, BE-003  POST /api/ai/v1/oauth/token  (the AI service's client id and secret; see oauth.js)
+aiRouter.post('/oauth/token', express.urlencoded({ extended: false, limit: '20kb' }), oauthToken);
+
+/**
+ * A person's BCMS token, as everywhere else, or a token BCMS issued to the AI service (ES256, see
+ * oauth.js): exchanged for a user (BE-002) or a service token for one organisation (BE-003).
+ */
+async function authenticateAi(req, res, next) {
+  const [scheme, token] = (req.headers.authorization ?? '').split(' ');
+  if (scheme === 'Bearer' && token && jwt.decode(token, { complete: true })?.header?.alg === 'ES256') {
+    try {
+      req.auth = await aiTokenAuth(token, req);
+    } catch (err) {
+      return next(err);
+    }
+    return next();
+  }
+  return authenticate(req, res, next);
+}
+
+/** The only routes a service token may call, and the scope each needs. Everything else is per user. */
+export const SERVICE_ROUTES = [
+  { method: 'GET', path: /^\/skills$/, scope: 'ai.reference.read' }, // BE-021
+  { method: 'GET', path: /^\/roles$/, scope: 'ai.reference.read' }, // BE-025
+];
+
+aiRouter.use(authenticateAi);
 aiRouter.use((req, res, next) => {
   // Answers depend on who is asking: the AI service must not cache them across a tenant.
   res.set('Cache-Control', 'private, no-store');
   res.set('X-API-Version', '1');
   // Super admins sit above all organisations, so there is no tenant to read.
-  return next(req.auth.organisationId ? undefined : AppError.forbidden());
+  if (!req.auth.organisationId) return next(AppError.forbidden());
+  const service = req.auth.service;
+  if (!service) return next();
+  const route = SERVICE_ROUTES.find((r) => r.method === req.method && r.path.test(req.path));
+  if (!route) {
+    return next(
+      new AppError(403, 'SERVICE_TOKEN_NOT_ALLOWED', 'A service token cannot read this; use a user token'),
+    );
+  }
+  if (!service.scopes.includes(route.scope)) {
+    return next(new AppError(403, 'INSUFFICIENT_SCOPE', `This needs the ${route.scope} scope`));
+  }
+  return next();
 });
 
 // BE-004  GET /api/ai/v1/me
