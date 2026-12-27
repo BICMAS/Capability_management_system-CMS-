@@ -63,6 +63,10 @@ const r = orgAssessmentRouter;
 r.get('/templates', validate({ query: templateQuery }), async (req, res) =>
   res.json(await service.listTemplates(req.validated.query)),
 );
+// GET /org-assessments/templates/:id -> { template }  (a published master with its questions, to preview before copying)
+r.get('/templates/:id', validate({ params: idParams }), async (req, res) =>
+  res.json({ template: await service.getTemplate(req.validated.params.id) }),
+);
 // GET /org-assessments?status=&assessmentType=&jobRoleId=&search= -> { assessments, counts }
 r.get('/', validate({ query: listQuery }), async (req, res) =>
   res.json(await service.list(req.auth, req.validated.query)),
