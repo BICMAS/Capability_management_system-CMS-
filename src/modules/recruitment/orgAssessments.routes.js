@@ -167,6 +167,11 @@ r.get('/:id/versions/:version', validate({ params: versionParams }), async (req,
   const { id, version } = req.validated.params;
   res.json({ version: await service.version(req.auth, id, version) });
 });
+// POST /org-assessments/:id/discard-revision -> { assessment }  (a revision in draft or returned goes
+// back to its latest approved version; 409 NOT_A_REVISION, 409 IN_REVIEW: withdraw it first)
+r.post('/:id/discard-revision', validate({ params: idParams }), async (req, res) => {
+  res.json({ assessment: await service.discardRevision(req.auth, req.validated.params.id) });
+});
 r.post('/:id/retire', validate({ params: idParams }), async (req, res) => {
   res.json({ assessment: await service.retire(req.auth, req.validated.params.id) });
 });

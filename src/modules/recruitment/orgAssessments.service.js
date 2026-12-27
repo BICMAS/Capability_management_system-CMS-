@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { prisma } from '../../lib/prisma.js';
 import { notify } from '../../lib/notify.js';
 import { AppError } from '../../utils/AppError.js';
@@ -644,6 +645,83 @@ export async function revise(auth, id) {
     { status: 'draft', returnNote: null, submittedAt: null, submittedById: null },
     'Someone else has already changed this assessment',
   );
+  return get(auth, a.id);
+}
+
+/**
+ * Drops a revision: the assessment goes back to its latest approved version, with that version's
+ * settings and questions (same ids, so nothing given already changes), as if it had not been
+ * revised. Linked roles stay as they are. Only for a revision in draft or returned; one in review
+ * must be withdrawn first.
+ */
+export async function discardRevision(auth, id) {
+  need(auth, 'recruitment.manage');
+  const a = await find(auth, id);
+  if (!(a.version > 0) || !['draft', 'returned', 'awaiting_approval'].includes(a.status)) {
+    throw new AppError(
+      409,
+      'NOT_A_REVISION',
+      a.version > 0
+        ? 'Only a revision can be discarded'
+        : 'This assessment has never been approved; delete the draft instead',
+    );
+  }
+  if (a.status === 'awaiting_approval') {
+    throw new AppError(409, 'IN_REVIEW', 'Withdraw the revision from review before discarding it');
+  }
+  const saved = await prisma.orgAssessmentVersion.findUnique({
+    where: { assessmentId_version: { assessmentId: a.id, version: a.version } },
+    select: { snapshot: true },
+  });
+  if (!saved) throw AppError.notFound('The approved version was not found');
+  const { questions: kept = [], ...settings } = saved.snapshot;
+  // Snapshots keep every question's id; one without gets a new id so its options stay attached.
+  const questions = kept.map((q) => ({ ...q, id: q.id ?? randomUUID() }));
+  await prisma.$transaction(async (tx) => {
+    const { count } = await tx.orgAssessment.updateMany({
+      where: { id: a.id, status: a.status, version: a.version },
+      data: {
+        name: settings.name,
+        purpose: settings.purpose,
+        assessmentType: settings.assessmentType,
+        roleFamily: settings.roleFamily,
+        targetProficiency: settings.targetProficiency,
+        durationMinutes: settings.durationMinutes,
+        competencies: settings.competencies,
+        passMark: settings.passMark,
+        status: 'approved',
+        returnNote: null,
+        submittedAt: null,
+        submittedById: null,
+      },
+    });
+    if (!count) throw new AppError(409, 'CHANGED', 'Someone else has already changed this assessment');
+    await tx.orgAssessmentQuestion.deleteMany({ where: { assessmentId: a.id } });
+    await tx.orgAssessmentQuestion.createMany({
+      data: questions.map((q, position) => ({
+        id: q.id,
+        assessmentId: a.id,
+        position,
+        title: q.title,
+        text: q.text,
+        responseType: q.responseType,
+        competency: q.competency,
+        difficulty: q.difficulty,
+        rubric: q.rubric ?? '',
+        ...(q.origin && { origin: q.origin }),
+      })),
+    });
+    const options = questions.flatMap((q) =>
+      (q.options ?? []).map((o, position) => ({
+        ...(o.id && { id: o.id }),
+        questionId: q.id,
+        position,
+        text: o.text,
+        isCorrect: o.isCorrect,
+      })),
+    );
+    if (options.length) await tx.orgAssessmentOption.createMany({ data: options });
+  });
   return get(auth, a.id);
 }
 
