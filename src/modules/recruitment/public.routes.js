@@ -10,6 +10,12 @@ import { isUniqueViolation } from '../../utils/prismaErrors.js';
 import { logoUrlOf } from '../settings/settings.service.js';
 import { FEATURE, cvUpload, hashOf, emailCandidate, firstNameOf, day, today, consentFor } from './common.js';
 import { tellRecruiters, isLate, GRACE_MS, scoreOf, extraMinutesOf } from './applications.service.js';
+import {
+  addCandidateEvent,
+  CANDIDATE_ATTEMPT_EVENTS,
+  CANDIDATE_CAMERA_EVENTS,
+  logEvent,
+} from './assessmentEvents.js';
 import { WRITTEN } from '../../lib/assessmentOptions.js';
 import { asGiven } from './assessmentVersions.js';
 import * as cvBank from './cvBank.service.js';
@@ -31,6 +37,7 @@ const limiter = (limit) =>
 const reads = limiter(120);
 const applies = limiter(10); // applications: 10 a minute per IP
 const writes = limiter(30); // candidate links
+const logs = limiter(120); // the candidate page's event and camera log
 
 const slugParams = z.object({ slug: z.string().trim().toLowerCase().min(1).max(60) });
 const vacancyParams = slugParams.extend({ id: z.uuid({ error: 'Vacancy not found' }) });
@@ -211,6 +218,8 @@ async function candidateAssessment(token) {
     where: { tokenHash: hashOf(token) },
     include: {
       assessment: { select: { id: true, name: true, purpose: true, durationMinutes: true } },
+      // HR's camera waiver, if any.
+      events: { where: { kind: 'camera', type: 'waived' }, select: { id: true }, take: 1 },
       application: {
         select: {
           id: true,
@@ -269,6 +278,8 @@ function assessmentView(c, questions) {
     organisation: c.application.vacancy.organisation.name,
     vacancy: c.application.vacancy.title,
     camera: c.application.vacancy.camera,
+    // HR allowed this candidate to continue without the camera.
+    cameraWaived: Boolean(c.events?.length),
     candidate: firstNameOf(c.application.fullName),
     assessment: {
       name: c.assessment.name,
@@ -309,10 +320,13 @@ publicRecruitmentRouter.post(
       throw new AppError(409, 'ALREADY_SUBMITTED', 'You have already completed this assessment');
     if (state === 'expired') throw new AppError(410, 'LINK_EXPIRED', 'This link has expired');
     if (!c.startedAt) {
-      await prisma.candidateAssessment.updateMany({
+      const { count } = await prisma.candidateAssessment.updateMany({
         where: { id: c.id, startedAt: null },
         data: { startedAt: new Date() },
       });
+      await logEvent(c.id, 'attempt', count ? 'started' : 'resumed');
+    } else {
+      await logEvent(c.id, 'attempt', 'resumed');
     }
     const fresh = await candidateAssessment(req.validated.params.token);
     res.json(assessmentView(fresh, await candidateQuestions(c)));
@@ -365,6 +379,7 @@ publicRecruitmentRouter.post(
     if (score !== null) {
       await prisma.application.update({ where: { id: c.application.id }, data: { assessmentScore: score } });
     }
+    await logEvent(c.id, 'attempt', 'submitted');
     const late = isLate(
       { startedAt: c.startedAt, submittedAt: new Date(), extraTime: c.extraTime },
       c.assessment.durationMinutes,
@@ -377,6 +392,47 @@ publicRecruitmentRouter.post(
       link: `/recruitment/applications/${c.application.id}`,
     });
     res.json({ submitted: true });
+  },
+);
+
+const eventBody = (types) => z.object({ type: z.enum(types), note: z.string().trim().max(500).optional() });
+
+/** The candidate's attempt, if it still takes events: not submitted, and started or still open. */
+async function loggingAttempt(token) {
+  const c = await candidateAssessment(token);
+  if (c.submittedAt)
+    throw new AppError(409, 'ALREADY_SUBMITTED', 'You have already completed this assessment');
+  if (!c.startedAt && c.expiresAt <= new Date())
+    throw new AppError(410, 'LINK_EXPIRED', 'This link has expired');
+  return c;
+}
+
+// POST /public/assessments/:token/events { type: opened|autosaved|support_requested|time_expired, note? } -> 204
+// What the candidate's page reports for HR; BCMS records started, resumed and submitted itself.
+publicRecruitmentRouter.post(
+  '/assessments/:token/events',
+  logs,
+  validate({ params: tokenParams, body: eventBody(CANDIDATE_ATTEMPT_EVENTS) }),
+  async (req, res) => {
+    const c = await loggingAttempt(req.validated.params.token);
+    await addCandidateEvent(c.id, 'attempt', req.body.type, req.body.note);
+    res.status(204).end();
+  },
+);
+
+// POST /public/assessments/:token/camera { type: agreed|on|off|alternative_requested, note? } -> 204
+// The camera log: times only, never images, and never scored. 422 CAMERA_OFF when the vacancy does not use it.
+publicRecruitmentRouter.post(
+  '/assessments/:token/camera',
+  logs,
+  validate({ params: tokenParams, body: eventBody(CANDIDATE_CAMERA_EVENTS) }),
+  async (req, res) => {
+    const c = await loggingAttempt(req.validated.params.token);
+    if (c.application.vacancy.camera === 'off') {
+      throw new AppError(422, 'CAMERA_OFF', 'This assessment does not use the camera');
+    }
+    await addCandidateEvent(c.id, 'camera', req.body.type, req.body.note);
+    res.status(204).end();
   },
 );
 
