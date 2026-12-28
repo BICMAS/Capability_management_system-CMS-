@@ -51,6 +51,14 @@ export const skillsQuery = z.object({
 /** BE-064. */
 export const libraryQuery = z.object({ updated_since: since, ...page });
 
+/** BE-066: the period (default the last 90 days) and what to narrow it to. */
+export const insightsQuery = z.object({
+  from: since,
+  to: since,
+  vacancy_id: z.uuid({ error: 'Invalid vacancy id' }).optional(),
+  role_id: z.uuid({ error: 'Invalid role id' }).optional(),
+});
+
 /** BE-025. The AI service's names for job role statuses. */
 export const rolesQuery = z.object({
   status: z

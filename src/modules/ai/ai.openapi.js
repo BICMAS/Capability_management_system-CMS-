@@ -4,6 +4,7 @@ import { plansQuery } from '../developmentPlans/developmentPlans.schemas.js';
 import {
   catalogueQuery,
   idParams,
+  insightsQuery,
   libraryQuery,
   orgUnitsQuery,
   profileQuery,
@@ -370,6 +371,51 @@ const TokenRequest = z.object({
   scope: str.optional().describe('Client credentials: ai.reference.read and/or ai.events.write'),
 });
 
+const counts = z.record(z.string(), int);
+const results = {
+  applications: int,
+  assessments_sent: int.describe('Applications sent an assessment'),
+  assessments_submitted: int,
+  assessments_scored: int,
+  average_score: maybe(z.number()).describe('0-100; null under min_group_size scored'),
+  pass_rate: maybe(z.number()).describe('Percent at or above the pass mark; null under min_group_size'),
+};
+const Insights = object({
+  period: object({ from: time, to: time }),
+  filters: object({ vacancy_id: maybe(str), role_id: maybe(str) }),
+  min_group_size: int.describe('Averages and rates over fewer people are null'),
+  recruitment: maybe(
+    object({
+      ...results,
+      by_status: counts,
+      vacancies: z.array(
+        object({
+          vacancy_id: str,
+          title: str,
+          role_id: maybe(str),
+          status: str,
+          pass_mark: maybe(int),
+          ...results,
+        }),
+      ),
+    }),
+  ).describe('Null without recruitment.view or .manage'),
+  talent_assessments: maybe(object({ given: int, by_status: counts, by_type: counts })).describe(
+    'Null without assessments.view or .manage, or with vacancy_id',
+  ),
+  skill_gaps: maybe(
+    z.array(
+      object({
+        skill_id: str,
+        skill_name: str,
+        scored: int,
+        below_required: maybe(int),
+        average_gap: maybe(z.number()).describe('Required level minus score; above 0 is a gap'),
+      }),
+    ),
+  ),
+});
+
 const CandidateSession = object({
   access_token: str,
   token_type: z.literal('Bearer'),
@@ -589,6 +635,16 @@ export const AI_OPERATIONS = [
       'The recruitment assessment library, one item per question, without answer keys (recruitment.view or .manage)',
     serviceScope: 'ai.reference.read',
     answer: ['LibraryItemPage', page(LibraryItem)],
+  },
+  {
+    id: 'BE-066',
+    path: '/talent/insights',
+    query: insightsQuery,
+    feature: 'talent_assessment',
+    summary:
+      'Summary figures for talent-insights questions in a period (default the last 90 days): recruitment ' +
+      'results overall and per vacancy, and employee assessments and skill gaps. Counts and averages only.',
+    answer: ['TalentInsights', Insights],
   },
   {
     id: 'BE-025',
