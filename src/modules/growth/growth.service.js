@@ -168,12 +168,13 @@ export async function updateGoal(auth, id, data) {
 // Evidence
 // ---------------------------------------------------------------------------------------------
 
-const evidenceInclude = {
+export const evidenceInclude = {
   files: { select: { id: true, fileName: true, mimeType: true, size: true } },
   goal: { select: { id: true, title: true } },
 };
 
-function presentEvidence(e) {
+/** Evidence as shown; `filesAt` is where its files open (the employee's own, or the manager's). */
+export function presentEvidence(e, filesAt = '/api/v1/me/evidence') {
   return {
     id: e.id,
     title: e.title,
@@ -182,7 +183,16 @@ function presentEvidence(e) {
     workDate: day(e.workDate),
     goal: e.goal ?? null,
     skill: e.skillKey ? { skillKey: e.skillKey, name: e.skillName } : null,
-    files: e.files.map((f) => ({ ...f, url: `/api/v1/me/evidence/${e.id}/files/${f.id}` })),
+    files: e.files.map((f) => ({ ...f, url: `${filesAt}/${e.id}/files/${f.id}` })),
+    // The line manager's review (null: not reviewed yet).
+    review: e.reviewStatus
+      ? {
+          status: e.reviewStatus,
+          note: e.reviewNote,
+          reviewer: e.reviewedById ? { id: e.reviewedById, name: e.reviewedByName } : null,
+          at: e.reviewedAt,
+        }
+      : null,
     createdAt: e.createdAt,
   };
 }

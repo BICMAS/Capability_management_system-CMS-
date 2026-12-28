@@ -39,6 +39,14 @@ export async function verifyMfa(req, res) {
   res.json(result);
 }
 
+export async function backupCodeStatus(req, res) {
+  res.json(await authService.backupCodeStatus(req.auth.userId));
+}
+
+export async function createBackupCodes(req, res) {
+  res.status(201).json(await authService.createBackupCodes(req.auth.userId, req.body));
+}
+
 export async function resendMfa(req, res) {
   res.json(await authService.resendMfa(req.body));
 }

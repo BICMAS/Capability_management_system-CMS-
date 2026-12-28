@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 import { validate } from '../../middleware/validate.js';
 import { AppError } from '../../utils/AppError.js';
-import { recruitmentRouter, cvUpload } from './common.js';
+import { recruitmentRouter, cvUpload, cvAnalysisSchema } from './common.js';
 import * as service from './cvBank.service.js';
 
 // CV bank: /api/v1/cv-bank (Talent Assessment feature). recruitment.view reads; recruitment.manage changes.
@@ -61,6 +61,10 @@ r.post('/', cvUpload, validate({ body: addSchema }), async (req, res) => {
 r.get('/:id', validate({ params: idParams }), async (req, res) =>
   res.json({ entry: await service.get(req.auth, req.validated.params.id) }),
 );
+// GET /cv-bank/:id/emails -> { emails }
+r.get('/:id/emails', validate({ params: idParams }), async (req, res) =>
+  res.json(await service.emails(req.auth, req.validated.params.id)),
+);
 r.get('/:id/cv', validate({ params: idParams }), async (req, res) => {
   const file = await service.cv(req.auth, req.validated.params.id);
   res.set('Content-Security-Policy', 'sandbox').type(file.mimeType).attachment(file.fileName).send(file.data);
@@ -72,6 +76,15 @@ r.delete('/:id', validate({ params: idParams }), async (req, res) => {
   await service.remove(req.auth, req.validated.params.id);
   res.status(204).end();
 });
+// PUT /cv-bank/:id/fit-checks/:vacancyId  { result, roleTitle } -> { entry }  (keeps the latest per vacancy)
+r.put(
+  '/:id/fit-checks/:vacancyId',
+  validate({ params: z.object({ id: z.uuid(), vacancyId: z.uuid() }), body: cvAnalysisSchema }),
+  async (req, res) => {
+    const { id, vacancyId } = req.validated.params;
+    res.json({ entry: await service.saveFitCheck(req.auth, id, vacancyId, req.body) });
+  },
+);
 // POST /cv-bank/:id/invite { vacancyId, message? } -> { entry }  (emails a link to the vacancy)
 r.post('/:id/invite', validate({ params: idParams, body: inviteSchema }), async (req, res) => {
   res.json({ entry: await service.invite(req.auth, req.validated.params.id, req.body) });

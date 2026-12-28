@@ -16,6 +16,7 @@ vi.mock('../src/lib/prisma.js', () => {
   return {
     prisma: {
       user: model(),
+      organisation: model(),
       department: model(),
       jobRole: model(),
       employee: model(),
@@ -429,5 +430,62 @@ describe('sub-departments', () => {
       ['People', LEGAL],
       ['Payroll', 'new-1'],
     ]);
+  });
+});
+
+describe('organisation industry and country', () => {
+  const settingsRow = (o = {}) => ({
+    name: 'Acme',
+    reference: 'ACM-0001-A01',
+    slug: 'acme',
+    contactEmail: null,
+    logoMimeType: null,
+    primaryColour: null,
+    accentColour: null,
+    profileVerification: 'approval_required',
+    skillAddition: 'library_or_custom',
+    industry: null,
+    country: null,
+    updatedAt: new Date(),
+    ...o,
+  });
+
+  it('saves them in the settings, with the country name', async () => {
+    prisma.organisation.update.mockResolvedValue(settingsRow({ industry: 'Banking', country: 'NG' }));
+    const res = await request(app)
+      .put('/api/v1/org/settings')
+      .set(admin())
+      .send({ industry: ' Banking ', country: 'ng' });
+    expect(res.status).toBe(200);
+    expect(prisma.organisation.update.mock.calls[0][0].data).toEqual({ industry: 'Banking', country: 'NG' });
+    expect(res.body.settings).toMatchObject({ industry: 'Banking', country: 'NG', countryName: 'Nigeria' });
+  });
+
+  it('refuses a made-up country code', async () => {
+    const res = await request(app).put('/api/v1/org/settings').set(admin()).send({ country: 'XX' });
+    expect(res.status).toBe(400);
+    expect(prisma.organisation.update).not.toHaveBeenCalled();
+  });
+
+  it('can clear them', async () => {
+    prisma.organisation.update.mockResolvedValue(settingsRow());
+    const res = await request(app)
+      .put('/api/v1/org/settings')
+      .set(admin())
+      .send({ industry: null, country: null });
+    expect(res.status).toBe(200);
+    expect(res.body.settings).toMatchObject({ industry: null, country: null, countryName: null });
+  });
+
+  it('shows them on the overview', async () => {
+    mockStructure();
+    prisma.organisation.findUnique.mockResolvedValue({ name: 'Acme', industry: 'Banking', country: 'GB' });
+    const res = await request(app).get('/api/v1/org/overview').set(admin());
+    expect(res.body.organisation).toEqual({
+      name: 'Acme',
+      industry: 'Banking',
+      country: 'GB',
+      countryName: 'United Kingdom',
+    });
   });
 });

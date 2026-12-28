@@ -9,6 +9,7 @@ import { AppError } from '../../utils/AppError.js';
 import {
   idParams,
   createJobRoleSchema,
+  bulkCreateJobRolesSchema,
   updateJobRoleSchema,
   generateProfileSchema,
   listJobRolesQuery,
@@ -59,6 +60,11 @@ jobRoleRouter.get('/:id', canView, validate({ params: idParams }), controller.ge
 
 // POST /api/v1/job-roles  { title, departmentId, overview? } -> 201 { jobRole }  (starts as not_profiled)
 jobRoleRouter.post('/', canManage, validate({ body: createJobRoleSchema }), controller.createJobRole);
+
+// POST /api/v1/job-roles/bulk  { roles: [{ title, departmentId, overview?, skills?: [{ name, category,
+//   requiredLevel? }] }] } (1-500) -> 201 { jobRoles, created }. All or nothing: any bad row
+//   -> 422 ROLES_INVALID with details.rows [{ row, title, problems }] and nothing is created.
+jobRoleRouter.post('/bulk', canManage, validate({ body: bulkCreateJobRolesSchema }), controller.bulkCreate);
 
 // PATCH /api/v1/job-roles/:id  { title?, departmentId?, overview?, jobDescription?,
 //   useInternalFramework?, useIndustryStandards?, isActive? } -> { jobRole }

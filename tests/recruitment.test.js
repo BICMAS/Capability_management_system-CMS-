@@ -103,13 +103,14 @@ describe('public careers pages', () => {
         vacancy: { title: 'Engineer', organisation: { name: 'Acme' } },
       },
     });
+    prisma.orgAssessment.findUnique.mockResolvedValue({ name: 'Screening', durationMinutes: 20 });
     prisma.orgAssessmentQuestion.findMany.mockResolvedValue([
       {
         id: 'q1',
         title: 'T',
         text: 'Text',
         responseType: 'MULTIPLE_CHOICE',
-        options: [{ id: 'o1', text: 'A' }],
+        options: [{ id: 'o1', text: 'A', isCorrect: true }],
       },
     ]);
     const res = await request(app).get(`/api/v1/public/assessments/${token}`);
@@ -117,8 +118,8 @@ describe('public careers pages', () => {
     expect(prisma.candidateAssessment.findUnique).toHaveBeenCalledWith(
       expect.objectContaining({ where: { tokenHash: hashOf(token) } }),
     );
-    const optionQuery = prisma.orgAssessmentQuestion.findMany.mock.calls[0][0].include.options.select;
-    expect(optionQuery).toEqual({ id: true, text: true });
+    expect(res.body.questions[0].options).toEqual([{ id: 'o1', text: 'A' }]);
+    expect(JSON.stringify(res.body)).not.toContain('isCorrect');
   });
 });
 
@@ -152,6 +153,63 @@ describe('recruitment permissions', () => {
       .send({ title: 'Engineer' });
     expect(res.status).toBe(403);
     expect(prisma.vacancy.create).not.toHaveBeenCalled();
+  });
+});
+
+describe('closing a vacancy', () => {
+  const vacancyRow = (o = {}) => ({
+    id: VAC,
+    organisationId: ORG,
+    title: 'Engineer',
+    status: 'published',
+    closingDate: null,
+    openings: 1,
+    hiringManagerUserId: null,
+    createdById: USER,
+    jobRole: null,
+    department: null,
+    assessment: null,
+    organisation: { slug: 'acme' },
+    publishedAt: new Date(),
+    closedAt: null,
+    closeReason: null,
+    ...o,
+  });
+
+  beforeEach(() => {
+    prisma.vacancy.updateMany.mockResolvedValue({ count: 1 });
+    prisma.application.groupBy.mockResolvedValue([]);
+    prisma.user.findMany.mockResolvedValue([]);
+  });
+
+  it('keeps the reason given and shows it on the vacancy', async () => {
+    const headers = signIn(['recruitment.manage']);
+    prisma.vacancy.findFirst
+      .mockResolvedValueOnce(vacancyRow())
+      .mockResolvedValue(
+        vacancyRow({ status: 'closed', closedAt: new Date(), closeReason: 'Filled internally' }),
+      );
+    const res = await request(app)
+      .post(`/api/v1/vacancies/${VAC}/close`)
+      .set(headers)
+      .send({ reason: ' Filled internally ' });
+    expect(res.status).toBe(200);
+    expect(prisma.vacancy.updateMany.mock.calls[0][0].data).toMatchObject({
+      status: 'closed',
+      closeReason: 'Filled internally',
+    });
+    expect(res.body.vacancy.closeReason).toBe('Filled internally');
+  });
+
+  it('still closes without a reason', async () => {
+    const headers = signIn(['recruitment.manage']);
+    prisma.vacancy.findFirst.mockResolvedValue(vacancyRow());
+    const res = await request(app).post(`/api/v1/vacancies/${VAC}/close`).set(headers);
+    expect(res.status).toBe(200);
+    expect(prisma.vacancy.updateMany.mock.calls[0][0].data).toMatchObject({
+      status: 'closed',
+      closeReason: null,
+    });
   });
 });
 

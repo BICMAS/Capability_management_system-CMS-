@@ -207,6 +207,79 @@ describe('PATCH /questions/:questionId', () => {
     expect(prisma.assessmentQuestion.update).not.toHaveBeenCalled();
   });
 
+  describe('written questions', () => {
+    const invalid = async (body) => {
+      mockTemplate();
+      const res = await request(app)
+        .post(BASE)
+        .set(as())
+        .send({ ...valid, ...body });
+      expect(res.status).toBe(400);
+      expect(prisma.assessmentQuestion.create).not.toHaveBeenCalled();
+      return JSON.stringify(res.body);
+    };
+    const written = {
+      ...valid,
+      responseType: 'WRITTEN',
+      options: undefined,
+      rubric: 'Names both clients, agrees new dates, and says who is told.',
+    };
+
+    it('adds a written question with no options', async () => {
+      mockTemplate();
+      prisma.assessmentQuestion.findFirst.mockResolvedValue({ position: 1 });
+      prisma.assessmentQuestion.create.mockResolvedValue(
+        dbQuestion({ responseType: 'WRITTEN', rubric: written.rubric, options: [] }),
+      );
+      const res = await request(app).post(BASE).set(as()).send(written);
+      expect(res.status).toBe(201);
+      expect(prisma.assessmentQuestion.create.mock.calls[0][0].data.options.create).toEqual([]);
+      expect(res.body.question).toMatchObject({
+        responseType: 'WRITTEN',
+        responseTypeLabel: 'Written response',
+      });
+    });
+
+    it('needs a marking guide', async () => {
+      expect(await invalid({ ...written, rubric: '' })).toContain('marking guide');
+    });
+
+    it('takes no options', async () => {
+      expect(await invalid({ ...written, options: valid.options })).toContain('no answer options');
+    });
+
+    it('still needs options for other types', async () => {
+      expect(await invalid({ options: undefined })).toContain('Add the answer options');
+    });
+
+    it('removes the options when a question becomes written', async () => {
+      mockTemplate();
+      prisma.assessmentQuestion.findFirst.mockResolvedValue(dbQuestion());
+      prisma.assessmentQuestion.update.mockResolvedValue(
+        dbQuestion({ responseType: 'WRITTEN', options: [] }),
+      );
+      const res = await request(app)
+        .patch(`${BASE}/${Q2}`)
+        .set(as())
+        .send({ responseType: 'WRITTEN', rubric: written.rubric });
+      expect(res.status).toBe(200);
+      expect(prisma.assessmentQuestion.update.mock.calls[0][0].data.options).toEqual({ deleteMany: {} });
+    });
+
+    it('needs options when a written question becomes multiple choice', async () => {
+      mockTemplate();
+      prisma.assessmentQuestion.findFirst.mockResolvedValue(
+        dbQuestion({ responseType: 'WRITTEN', rubric: written.rubric, options: [] }),
+      );
+      const res = await request(app)
+        .patch(`${BASE}/${Q2}`)
+        .set(as())
+        .send({ responseType: 'MULTIPLE_CHOICE' });
+      expect(res.status).toBe(400);
+      expect(prisma.assessmentQuestion.update).not.toHaveBeenCalled();
+    });
+  });
+
   it('answers 404 for a question in another template', async () => {
     mockTemplate();
     prisma.assessmentQuestion.findFirst.mockResolvedValue(null);

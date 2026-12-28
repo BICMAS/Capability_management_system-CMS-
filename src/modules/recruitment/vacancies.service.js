@@ -2,8 +2,9 @@ import { prisma } from '../../lib/prisma.js';
 import { notify } from '../../lib/notify.js';
 import { env } from '../../config/env.js';
 import { AppError } from '../../utils/AppError.js';
-import { has, need, actorName, claim, day, today, toDate } from './common.js';
+import { has, need, actorName, claim, day, today, toDate, emailsWhere, DEFAULT_CONSENT } from './common.js';
 import { checkApprover, approvers } from './orgAssessments.service.js';
+import { usable } from './assessmentVersions.js';
 import { inDepartment } from '../../lib/departments.js';
 
 export const STAGES = [
@@ -33,7 +34,10 @@ export const publicUrlOf = (slug, id) => `${env.APP_URL}/careers/${slug}/vacanci
 const include = {
   jobRole: { select: { id: true, title: true } },
   department: { select: { id: true, name: true } },
-  assessment: { select: { id: true, name: true, status: true, durationMinutes: true, passMark: true } },
+  assessment: {
+    select: { id: true, name: true, status: true, version: true, durationMinutes: true, passMark: true },
+  },
+  interviewQuestionSet: { select: { id: true, name: true, status: true, version: true } },
   organisation: { select: { slug: true } },
 };
 
@@ -65,6 +69,9 @@ async function present(vacancies) {
       id: v.id,
       title: v.title,
       description: v.description,
+      // null when the vacancy uses the default wording (defaultConsentText)
+      consentText: v.consentText ?? null,
+      defaultConsentText: DEFAULT_CONSENT,
       location: v.location,
       employmentType: v.employmentType,
       workplace: v.workplace,
@@ -78,6 +85,12 @@ async function present(vacancies) {
       jobRole: v.jobRole,
       department: v.department,
       assessment: v.assessment,
+      interview: {
+        enabled: v.interviewEnabled,
+        passMark: v.interviewPassMark,
+        questionSet: v.interviewQuestionSet,
+      },
+      camera: v.camera,
       hiringManager: users.get(v.hiringManagerUserId) ?? null,
       createdBy: users.get(v.createdById) ?? null,
       applications: Object.values(pipeline).reduce((a, b) => a + b, 0),
@@ -87,6 +100,7 @@ async function present(vacancies) {
       decidedAt: v.decidedAt,
       publishedAt: v.publishedAt,
       closedAt: v.closedAt,
+      closeReason: v.closeReason,
       createdAt: v.createdAt,
       updatedAt: v.updatedAt,
     };
@@ -131,6 +145,12 @@ export async function list(auth, { status, search, departmentId, page, pageSize 
   };
 }
 
+/** Every email sent to candidates about this vacancy (applications and CV bank invitations), newest first. */
+export async function emails(auth, id) {
+  await find(auth, id);
+  return emailsWhere({ vacancyId: id });
+}
+
 export async function get(auth, id) {
   return (await present([await find(auth, id)]))[0];
 }
@@ -155,10 +175,23 @@ async function checkLinks(auth, data) {
   if (data.assessmentId) {
     const a = await prisma.orgAssessment.findFirst({
       where: { id: data.assessmentId, organisationId: org },
-      select: { status: true },
+      select: { status: true, version: true },
     });
-    if (!a || a.status !== 'approved') {
+    if (!a || !usable(a)) {
       throw new AppError(422, 'ASSESSMENT_NOT_APPROVED', 'Choose an approved recruitment assessment');
+    }
+  }
+  if (data.interview?.questionSetId) {
+    const a = await prisma.orgAssessment.findFirst({
+      where: { id: data.interview.questionSetId, organisationId: org },
+      select: { status: true, version: true },
+    });
+    if (!a || !usable(a)) {
+      throw new AppError(
+        422,
+        'QUESTION_SET_NOT_APPROVED',
+        'Choose an approved assessment for the interview questions',
+      );
     }
   }
   if (data.hiringManagerUserId) {
@@ -176,6 +209,17 @@ async function checkLinks(auth, data) {
   }
 }
 
+// The API's { interview: { enabled, passMark, questionSetId } } as vacancy columns.
+function columns({ interview, ...data }) {
+  if (!interview) return data;
+  return {
+    ...data,
+    interviewEnabled: interview.enabled,
+    interviewPassMark: interview.passMark,
+    interviewQuestionSetId: interview.questionSetId,
+  };
+}
+
 export async function create(auth, data) {
   need(auth, 'recruitment.manage');
   await checkLinks(auth, data);
@@ -188,7 +232,7 @@ export async function create(auth, data) {
   if (!title) throw AppError.badRequest('Give a title or choose a job role');
   const v = await prisma.vacancy.create({
     data: {
-      ...data,
+      ...columns(data),
       title,
       closingDate: toDate(data.closingDate),
       organisationId: auth.organisationId,
@@ -216,7 +260,10 @@ export async function update(auth, id, data) {
   await checkLinks(auth, { salaryMin: v.salaryMin, salaryMax: v.salaryMax, ...data });
   await prisma.vacancy.update({
     where: { id: v.id },
-    data: { ...data, ...(data.closingDate !== undefined && { closingDate: toDate(data.closingDate) }) },
+    data: {
+      ...columns(data),
+      ...(data.closingDate !== undefined && { closingDate: toDate(data.closingDate) }),
+    },
   });
   return get(auth, v.id);
 }
@@ -240,8 +287,23 @@ export async function submit(auth, id) {
       fields: missing,
     });
   }
-  if (v.assessment && v.assessment.status !== 'approved') {
+  if (v.assessment && !usable(v.assessment)) {
     throw new AppError(422, 'ASSESSMENT_NOT_APPROVED', 'The linked assessment is no longer approved');
+  }
+  if (v.interviewEnabled) {
+    if (!v.interviewQuestionSet || v.interviewPassMark === null) {
+      throw new AppError(
+        422,
+        'INCOMPLETE',
+        'Choose the interview questions and pass mark before submitting',
+        {
+          fields: ['interview'],
+        },
+      );
+    }
+    if (!usable(v.interviewQuestionSet)) {
+      throw new AppError(422, 'QUESTION_SET_NOT_APPROVED', 'The interview questions are no longer approved');
+    }
   }
   await claim(
     'vacancy',
@@ -298,8 +360,11 @@ const MOVES = {
   close: { from: ['approved', 'published', 'paused'], to: 'closed' },
 };
 
-/** publish (approved or paused), pause (published) or close (approved, published or paused). */
-export async function move(auth, id, action) {
+/**
+ * publish (approved or paused), pause (published) or close (approved, published or paused). Closing
+ * keeps the reason given.
+ */
+export async function move(auth, id, action, { reason } = {}) {
   need(auth, 'recruitment.manage');
   const v = await find(auth, id);
   const { from, to } = MOVES[action];
@@ -320,7 +385,7 @@ export async function move(auth, id, action) {
     {
       status: to,
       ...(action === 'publish' && !v.publishedAt && { publishedAt: new Date() }),
-      ...(action === 'close' && { closedAt: new Date() }),
+      ...(action === 'close' && { closedAt: new Date(), closeReason: reason || null }),
     },
     'The vacancy has changed; reload it',
   );

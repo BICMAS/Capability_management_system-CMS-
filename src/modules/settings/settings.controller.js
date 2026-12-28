@@ -6,6 +6,9 @@ const org = (req) => req.auth.organisationId;
 export async function listSkills(req, res) {
   res.json(await service.listSkills(org(req), req.validated.query));
 }
+export async function listDuplicates(req, res) {
+  res.json(await service.listDuplicates(org(req)));
+}
 export async function getSkill(req, res) {
   res.json({ skill: await service.getSkill(org(req), p(req).id) });
 }

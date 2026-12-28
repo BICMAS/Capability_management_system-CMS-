@@ -24,6 +24,26 @@ const envSchema = z
     // Only used when a call has no user token; the AI service expects the signed-in user's token.
     AI_SERVICE_KEY: z.string().optional(),
     AI_TIMEOUT_MS: z.coerce.number().int().positive().default(120000),
+    // Tokens BCMS issues for the AI service (BE-001 … BE-006), signed with an EC P-256 key pair
+    // separate from JWT_SECRET: people's sign-in does not use it. PEM, with "\n" for line breaks
+    // allowed. Unset: the JWKS is empty and the token endpoints answer 503.
+    AI_SIGNING_KEY: z.string().optional(),
+    // The key used before the current one: its public half stays in the JWKS while tokens it
+    // signed are still in use. It never signs.
+    AI_SIGNING_KEY_PREVIOUS: z.string().optional(),
+    AI_TOKEN_ISSUER: z.string().min(1).default('bcms'),
+    // The AI service's own credentials at POST /api/ai/v1/oauth/token (BE-002, BE-003). Unset: 503.
+    AI_CLIENT_ID: z.string().min(1).optional(),
+    AI_CLIENT_SECRET: z.string().min(32, 'AI_CLIENT_SECRET must be at least 32 characters').optional(),
+    // The audience of tokens BCMS issues for its own /api/ai/v1 (exchanged and service tokens).
+    AI_API_AUDIENCE: z.string().min(1).default('bcms'),
+    // The audience the AI service checks on tokens it is given directly: candidate role-play tokens
+    // (BE-006) carry it as well as AI_API_AUDIENCE. Unset: AI_API_AUDIENCE only.
+    AI_SERVICE_AUDIENCE: z.string().min(1).optional(),
+    // Where BCMS sends events to the AI service (BE-080): its POST /v1/events URL, and the shared
+    // secret each delivery is signed with (the AI service's WEBHOOK_SECRET). Unset: no events.
+    AI_EVENTS_URL: z.url().optional(),
+    AI_WEBHOOK_SECRET: z.string().min(32, 'AI_WEBHOOK_SECRET must be at least 32 characters').optional(),
     // Who makes the video avatar: heygen (HeyGen LiveAvatar) or simli. Unset = heygen.
     AVATAR_PROVIDER: z.enum(['heygen', 'simli']).default('heygen'),
     // Simli. Without the key and a face, POST /avatar/sessions returns 503. With both _FEMALE and
@@ -54,6 +74,14 @@ const envSchema = z
     // Default: APP_URL + /auth/microsoft/callback
     MICROSOFT_REDIRECT_URI: z.string().url().optional(),
     MICROSOFT_LOGIN_URL: z.string().url().default('https://login.microsoftonline.com'),
+  })
+  .refine((e) => Boolean(e.AI_CLIENT_ID) === Boolean(e.AI_CLIENT_SECRET), {
+    path: ['AI_CLIENT_SECRET'],
+    message: 'Set AI_CLIENT_ID and AI_CLIENT_SECRET together',
+  })
+  .refine((e) => Boolean(e.AI_EVENTS_URL) === Boolean(e.AI_WEBHOOK_SECRET), {
+    path: ['AI_WEBHOOK_SECRET'],
+    message: 'Set AI_EVENTS_URL and AI_WEBHOOK_SECRET together',
   })
   .refine((e) => e.NODE_ENV !== 'production' || e.SMTP_URL, {
     path: ['SMTP_URL'],

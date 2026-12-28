@@ -7,7 +7,7 @@ import { PROFILE_BUCKET } from '../structure/structure.service.js';
 import { STATUS_VALUES } from './jobRoles.schemas.js';
 import { inDepartment } from '../../lib/departments.js';
 
-const listSelect = {
+export const listSelect = {
   id: true,
   title: true,
   overview: true,
@@ -46,7 +46,10 @@ const detailSelect = {
   },
 };
 
-function toPublicJobRole({ _count, status, department, ...role }, coverage = { approved: 0, total: 0 }) {
+export function toPublicJobRole(
+  { _count, status, department, ...role },
+  coverage = { approved: 0, total: 0 },
+) {
   return {
     ...role,
     status: status.toLowerCase(),

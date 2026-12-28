@@ -36,12 +36,29 @@ export const PROFICIENCY_LEVELS = options([
 
 export const values = (list) => list.map((o) => o.value);
 
-/** How a candidate answers a question. Every type is answered by picking one option. */
+/**
+ * How a candidate answers a question. Written questions are answered in the person's own words and
+ * marked by a person against the question's rubric; every other type is answered by picking one option.
+ */
 export const RESPONSE_TYPES = options([
   ['SITUATIONAL_JUDGEMENT', 'Situational judgement'],
   ['MULTIPLE_CHOICE', 'Multiple choice'],
   ['TRUE_FALSE', 'True / false'],
+  ['WRITTEN', 'Written response'],
 ]);
+
+export const WRITTEN = 'WRITTEN';
+/**
+ * An AI role-play (BE-082): the person talks with the AI service's scenario (`scenarioId`), and the
+ * transcript it sends back (BE-062) is the answer. Marked by a person against the rubric, like a
+ * written answer. Organisation assessments only, and not in RESPONSE_TYPES: the app has no screen
+ * for it yet, so it is added through the API.
+ */
+export const AI_ROLEPLAY = 'AI_ROLEPLAY';
+/** Answered in the person's own words (or a role-play transcript) and marked by a person. */
+export const markedByPerson = (responseType) => responseType === WRITTEN || responseType === AI_ROLEPLAY;
+/** A written answer is marked 0 to this, and counts as one question's worth of the score. */
+export const WRITTEN_MAX_SCORE = 5;
 
 export const DIFFICULTY_LEVELS = options([
   ['BASIC', 'Basic'],

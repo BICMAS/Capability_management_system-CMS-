@@ -3,7 +3,17 @@ import { Router } from 'express';
 import { validate } from '../../middleware/validate.js';
 import { authenticate, requireFeature } from '../../middleware/auth.js';
 import { AppError } from '../../utils/AppError.js';
-import { memberParams, overviewQuery, selfAssessmentSchema, verifySchema } from './capabilities.schemas.js';
+import {
+  memberParams,
+  memberEvidenceParams,
+  memberEvidenceFileParams,
+  memberEvidenceQuery,
+  evidenceReviewSchema,
+  overviewQuery,
+  selfAssessmentSchema,
+  verifySchema,
+} from './capabilities.schemas.js';
+import * as managerService from './manager.service.js';
 import * as controller from './capabilities.controller.js';
 
 /**
@@ -45,6 +55,45 @@ managerRouter.post(
   '/team/members/:employeeId/capabilities/verify',
   validate({ params: memberParams, body: verifySchema }),
   controller.verifyMember,
+);
+
+// GET /manager/team/members/:employeeId/evidence?status=unreviewed|accepted|needs_more -> { evidence }
+//   (the report's own evidence from their growth page)
+managerRouter.get(
+  '/team/members/:employeeId/evidence',
+  validate({ params: memberParams, query: memberEvidenceQuery }),
+  async (req, res) => {
+    const { employeeId } = req.validated.params;
+    res.json({ evidence: await managerService.getMemberEvidence(req.auth, employeeId, req.validated.query) });
+  },
+);
+
+// POST /manager/team/members/:employeeId/evidence/:evidenceId/review { status: accepted|needs_more, note? }
+//   -> { evidence }  (needs_more needs a note; the report is notified)
+managerRouter.post(
+  '/team/members/:employeeId/evidence/:evidenceId/review',
+  validate({ params: memberEvidenceParams, body: evidenceReviewSchema }),
+  async (req, res) => {
+    const { employeeId, evidenceId } = req.validated.params;
+    res.json({
+      evidence: await managerService.reviewMemberEvidence(req.auth, employeeId, evidenceId, req.body),
+    });
+  },
+);
+
+// GET /manager/team/members/:employeeId/evidence/:evidenceId/files/:fileId -> the file
+managerRouter.get(
+  '/team/members/:employeeId/evidence/:evidenceId/files/:fileId',
+  validate({ params: memberEvidenceFileParams }),
+  async (req, res) => {
+    const { employeeId, evidenceId, fileId } = req.validated.params;
+    const file = await managerService.memberEvidenceFile(req.auth, employeeId, evidenceId, fileId);
+    res
+      .set('Content-Security-Policy', 'sandbox')
+      .type(file.mimeType)
+      .attachment(file.fileName)
+      .send(Buffer.from(file.data));
+  },
 );
 
 // An employee's own capabilities: /api/v1/me

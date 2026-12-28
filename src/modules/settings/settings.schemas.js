@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { countryName } from '../../lib/countries.js';
 import { SKILL_CATEGORIES } from '../../lib/levels.js';
 import { emailField } from '../auth/auth.schemas.js';
 
@@ -9,6 +10,9 @@ const booleanQuery = z
   .enum(['true', 'false'])
   .transform((v) => v === 'true')
   .optional();
+
+// A draft is kept out of profiles and records until it is published; a retired skill is no longer used.
+export const SKILL_STATUSES = ['draft', 'published', 'retired'];
 
 const skillFields = {
   name: z
@@ -25,6 +29,20 @@ const skillFields = {
     .nullable()
     .transform((v) => v || null),
   isActive: z.boolean(),
+  status: z.enum(SKILL_STATUSES, { error: `Status must be one of: ${SKILL_STATUSES.join(', ')}` }),
+  // What each level looks like for this skill. Replaces the skill's levels when sent.
+  levels: z
+    .array(
+      z.object({
+        level: z.number().int().min(1).max(7),
+        label: z.string().trim().max(60).default(''),
+        description: z.string().trim().min(1, 'Describe the level').max(1000),
+        indicators: z.array(z.string().trim().min(1).max(300)).max(10).default([]),
+      }),
+    )
+    .max(7)
+    .refine((l) => new Set(l.map((x) => x.level)).size === l.length, 'Each level appears once')
+    .transform((l) => [...l].sort((a, b) => a.level - b.level)),
 };
 
 export const createSkillSchema = z.object({
@@ -32,6 +50,8 @@ export const createSkillSchema = z.object({
   category: skillFields.category,
   description: skillFields.description.default(''),
   ref: skillFields.ref.optional(),
+  levels: skillFields.levels.optional(),
+  status: z.enum(['draft', 'published'], { error: 'A new skill is draft or published' }).default('published'),
 });
 
 export const updateSkillSchema = z
@@ -42,6 +62,8 @@ export const listSkillsQuery = z.object({
   search: z.string().trim().max(120).optional(),
   category: z.enum(SKILL_CATEGORIES).optional(),
   includeInactive: booleanQuery,
+  // Only skills with this status (instead of active ones, or all with includeInactive).
+  status: z.enum(SKILL_STATUSES).optional(),
 });
 
 export const frameworkSchema = z.object({
@@ -65,6 +87,8 @@ const colour = z
   .transform((v) => v.toLowerCase())
   .nullable();
 
+const isCountryCode = (code) => countryName(code) !== null;
+
 export const settingsSchema = z
   .object({
     legalName: z.string().trim().min(1, 'Legal entity name is required').max(200).optional(),
@@ -73,5 +97,13 @@ export const settingsSchema = z
     accentColour: colour.optional(),
     profileVerification: z.enum(['approval_required', 'auto_publish']).optional(),
     skillAddition: z.enum(['library_or_custom', 'library_only']).optional(),
+    industry: z.string().trim().min(2, 'Name the industry').max(100).nullable().optional(),
+    country: z
+      .string()
+      .trim()
+      .toUpperCase()
+      .refine(isCountryCode, 'Use a 2-letter country code, like NG or GB')
+      .nullable()
+      .optional(),
   })
   .refine((v) => Object.values(v).some((x) => x !== undefined), 'Provide at least one setting');

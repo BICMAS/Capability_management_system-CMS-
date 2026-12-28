@@ -1,6 +1,7 @@
 import { prisma } from '../../lib/prisma.js';
 import { AppError } from '../../utils/AppError.js';
-import { RESPONSE_TYPES, DIFFICULTY_LEVELS } from '../../lib/assessmentOptions.js';
+import { RESPONSE_TYPES, DIFFICULTY_LEVELS, WRITTEN } from '../../lib/assessmentOptions.js';
+import { checkSavedQuestion } from './questions.schemas.js';
 
 const CORRECT_MARK = '(correct)';
 
@@ -145,17 +146,22 @@ export async function updateQuestion(templateId, questionId, data) {
   const template = await editableTemplate(templateId);
   const current = await findQuestion(templateId, questionId);
   const responseType = data.responseType ?? current.responseType;
-  const optionCount = data.options?.length ?? current.options.length;
-  if (responseType === 'TRUE_FALSE' && optionCount !== 2) {
-    throw AppError.badRequest('True / false questions have exactly 2 options');
-  }
+  // A written question has no options, so changing a question to written removes them.
+  const written = responseType === WRITTEN;
+  checkSavedQuestion({
+    responseType,
+    rubric: data.rubric ?? current.rubric,
+    optionCount: data.options?.length ?? current.options.length,
+  });
   const { options, competency, ...rest } = data;
   const question = await prisma.assessmentQuestion.update({
     where: { id: questionId },
     data: {
       ...rest,
       ...(competency !== undefined && { competency: competencyOf(template, competency) }),
-      ...(options && { options: { deleteMany: {}, create: optionRows(options) } }),
+      ...(written
+        ? { options: { deleteMany: {} } }
+        : options && { options: { deleteMany: {}, create: optionRows(options) } }),
     },
     select: questionSelect,
   });

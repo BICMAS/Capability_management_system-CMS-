@@ -8,8 +8,22 @@ import { validate } from '../../middleware/validate.js';
 import { AppError } from '../../utils/AppError.js';
 import { isUniqueViolation } from '../../utils/prismaErrors.js';
 import { logoUrlOf } from '../settings/settings.service.js';
-import { FEATURE, cvUpload, hashOf, emailCandidate, firstNameOf, day, today } from './common.js';
-import { tellRecruiters, isLate, GRACE_MS } from './applications.service.js';
+import { FEATURE, cvUpload, hashOf, emailCandidate, firstNameOf, day, today, consentFor } from './common.js';
+import { tellRecruiters, isLate, GRACE_MS, scoreOf, extraMinutesOf } from './applications.service.js';
+import {
+  addCandidateEvent,
+  CANDIDATE_ATTEMPT_EVENTS,
+  CANDIDATE_CAMERA_EVENTS,
+  logEvent,
+} from './assessmentEvents.js';
+import {
+  addInterviewEvent,
+  CANDIDATE_INTERVIEW_EVENTS,
+  INTERVIEW_REQUESTS,
+  logInterviewEvent,
+} from './interviewEvents.js';
+import { WRITTEN, AI_ROLEPLAY } from '../../lib/assessmentOptions.js';
+import { asGiven } from './assessmentVersions.js';
 import * as cvBank from './cvBank.service.js';
 
 // Public candidate pages (no sign-in): the careers page and applying, and the token links in
@@ -29,6 +43,7 @@ const limiter = (limit) =>
 const reads = limiter(120);
 const applies = limiter(10); // applications: 10 a minute per IP
 const writes = limiter(30); // candidate links
+const logs = limiter(120); // the candidate page's event and camera log
 
 const slugParams = z.object({ slug: z.string().trim().toLowerCase().min(1).max(60) });
 const vacancyParams = slugParams.extend({ id: z.uuid({ error: 'Vacancy not found' }) });
@@ -62,7 +77,7 @@ const openWhere = (organisationId) => ({
   OR: [{ closingDate: null }, { closingDate: { gte: new Date(`${today()}T00:00:00Z`) } }],
 });
 
-const publicVacancy = (v, full) => ({
+const publicVacancy = (v, full, organisationName) => ({
   id: v.id,
   title: v.title,
   location: v.location,
@@ -72,7 +87,15 @@ const publicVacancy = (v, full) => ({
   closingDate: day(v.closingDate),
   department: v.department?.name ?? null,
   publishedAt: v.publishedAt,
-  ...(full && { description: v.description, hasAssessment: Boolean(v.assessmentId) }),
+  ...(full && {
+    description: v.description,
+    hasAssessment: Boolean(v.assessmentId),
+    hasInterview: v.interviewEnabled,
+    // off, optional or required: whether the candidate will be asked to keep their camera on.
+    camera: v.camera,
+    // What the candidate agrees to by applying.
+    consentText: consentFor(v, organisationName),
+  }),
 });
 
 // GET /public/careers/:slug -> { organisation: { name, logoUrl, primaryColour, accentColour }, vacancies }
@@ -113,7 +136,7 @@ publicRecruitmentRouter.get(
         primaryColour: org.primaryColour,
         accentColour: org.accentColour,
       },
-      vacancy: publicVacancy(v, true),
+      vacancy: publicVacancy(v, true, org.name),
     });
   },
 );
@@ -139,7 +162,7 @@ publicRecruitmentRouter.post(
     const org = await careersOrg(req.validated.params.slug);
     const v = await prisma.vacancy.findFirst({
       where: { id: req.validated.params.id, ...openWhere(org.id) },
-      select: { id: true, title: true },
+      select: { id: true, title: true, consentText: true },
     });
     if (!v) throw new AppError(404, 'NOT_FOUND', 'This vacancy is closed or does not exist');
     if (!req.file) throw AppError.badRequest('Attach your CV');
@@ -156,6 +179,7 @@ publicRecruitmentRouter.post(
           organisationId: org.id,
           vacancyId: v.id,
           consentAt: new Date(),
+          consentText: consentFor(v, org.name),
           cv: req.file.buffer,
           cvFileName: req.file.originalname.slice(0, 200),
           cvMimeType: req.file.mimetype,
@@ -182,6 +206,7 @@ publicRecruitmentRouter.post(
         ],
       },
       'application_received',
+      { organisationId: org.id, applicationId: application.id, vacancyId: v.id },
     );
     await tellRecruiters(org.id, v.id, {
       kind: 'application_received',
@@ -199,6 +224,8 @@ async function candidateAssessment(token) {
     where: { tokenHash: hashOf(token) },
     include: {
       assessment: { select: { id: true, name: true, purpose: true, durationMinutes: true } },
+      // HR's camera waiver, if any.
+      events: { where: { kind: 'camera', type: 'waived' }, select: { id: true }, take: 1 },
       application: {
         select: {
           id: true,
@@ -206,17 +233,30 @@ async function candidateAssessment(token) {
           organisationId: true,
           vacancyId: true,
           status: true,
-          vacancy: { select: { title: true, organisation: { select: { name: true } } } },
+          vacancy: { select: { title: true, camera: true, organisation: { select: { name: true } } } },
         },
       },
     },
   });
   if (!c) throw new AppError(404, 'NOT_FOUND', 'This link is not valid');
-  return c;
+  if (!c.assessmentVersion) return c;
+  // The version the candidate was given, even if the assessment has been revised since.
+  const given = await asGiven(c.assessmentId, c.assessmentVersion);
+  return {
+    ...c,
+    assessment: {
+      ...c.assessment,
+      name: given.name,
+      purpose: given.purpose,
+      durationMinutes: given.durationMinutes,
+    },
+  };
 }
 
+// The time allowed counts any extra minutes HR gave.
+const minutesAllowed = (c) => c.assessment.durationMinutes + extraMinutesOf(c);
 const endsAtOf = (c) =>
-  c.startedAt ? new Date(c.startedAt.getTime() + c.assessment.durationMinutes * 60 * 1000) : null;
+  c.startedAt ? new Date(c.startedAt.getTime() + minutesAllowed(c) * 60 * 1000) : null;
 const stateOf = (c) =>
   c.submittedAt
     ? 'submitted'
@@ -226,20 +266,18 @@ const stateOf = (c) =>
         ? 'in_progress'
         : 'not_started';
 
-async function candidateQuestions(assessmentId) {
-  const qs = await prisma.orgAssessmentQuestion.findMany({
-    where: { assessmentId },
-    include: { options: { select: { id: true, text: true }, orderBy: { position: 'asc' } } },
-    orderBy: [{ position: 'asc' }, { createdAt: 'asc' }],
-  });
+async function candidateQuestions(c) {
+  const { questions } = await asGiven(c.assessmentId, c.assessmentVersion);
   // The correct answer is never sent to the candidate.
-  return qs.map((q, i) => ({
+  return questions.map((q, i) => ({
     id: q.id,
     number: i + 1,
     title: q.title,
     text: q.text,
     responseType: q.responseType,
-    options: q.options,
+    options: q.options.map((o) => ({ id: o.id, text: o.text })),
+    // An AI role-play opens this scenario in the AI service (BE-082).
+    ...(q.responseType === AI_ROLEPLAY && { scenarioId: q.scenarioId ?? null }),
   }));
 }
 
@@ -247,12 +285,17 @@ function assessmentView(c, questions) {
   return {
     organisation: c.application.vacancy.organisation.name,
     vacancy: c.application.vacancy.title,
+    camera: c.application.vacancy.camera,
+    // HR allowed this candidate to continue without the camera.
+    cameraWaived: Boolean(c.events?.length),
     candidate: firstNameOf(c.application.fullName),
     assessment: {
       name: c.assessment.name,
       purpose: c.assessment.purpose,
       durationMinutes: c.assessment.durationMinutes,
     },
+    // Extra minutes HR gave on top of durationMinutes; endsAt includes them.
+    extraMinutes: extraMinutesOf(c),
     state: stateOf(c),
     expiresAt: c.expiresAt,
     startedAt: c.startedAt,
@@ -269,7 +312,7 @@ publicRecruitmentRouter.get(
   async (req, res) => {
     const c = await candidateAssessment(req.validated.params.token);
     const showQuestions = stateOf(c) === 'in_progress';
-    res.json(assessmentView(c, showQuestions ? await candidateQuestions(c.assessmentId) : undefined));
+    res.json(assessmentView(c, showQuestions ? await candidateQuestions(c) : undefined));
   },
 );
 
@@ -285,19 +328,24 @@ publicRecruitmentRouter.post(
       throw new AppError(409, 'ALREADY_SUBMITTED', 'You have already completed this assessment');
     if (state === 'expired') throw new AppError(410, 'LINK_EXPIRED', 'This link has expired');
     if (!c.startedAt) {
-      await prisma.candidateAssessment.updateMany({
+      const { count } = await prisma.candidateAssessment.updateMany({
         where: { id: c.id, startedAt: null },
         data: { startedAt: new Date() },
       });
+      await logEvent(c.id, 'attempt', count ? 'started' : 'resumed');
+    } else {
+      await logEvent(c.id, 'attempt', 'resumed');
     }
     const fresh = await candidateAssessment(req.validated.params.token);
-    res.json(assessmentView(fresh, await candidateQuestions(c.assessmentId)));
+    res.json(assessmentView(fresh, await candidateQuestions(c)));
   },
 );
 
-const answersSchema = z.object({ answers: z.record(z.uuid(), z.uuid()).default({}) });
+// The chosen option's id, or the answer's text for a written question.
+const answersSchema = z.object({ answers: z.record(z.uuid(), z.string().trim().max(10000)).default({}) });
 
-// POST /public/assessments/:token/submit { answers: { [questionId]: optionId } } -> { submitted: true }
+// POST /public/assessments/:token/submit { answers: { [questionId]: optionId or written text } } -> { submitted: true }
+// With written answers, the score waits until a person has marked them.
 publicRecruitmentRouter.post(
   '/assessments/:token/submit',
   writes,
@@ -311,36 +359,89 @@ publicRecruitmentRouter.post(
     if (c.expiresAt <= new Date() && Date.now() > endsAtOf(c).getTime() + GRACE_MS) {
       throw new AppError(410, 'LINK_EXPIRED', 'This link has expired');
     }
-    const questions = await prisma.orgAssessmentQuestion.findMany({
-      where: { assessmentId: c.assessmentId },
-      select: { id: true, options: { select: { id: true, isCorrect: true } } },
-    });
+    const { questions } = await asGiven(c.assessmentId, c.assessmentVersion);
     const answers = {};
     let correct = 0;
+    let toMark = 0;
     for (const q of questions) {
-      const chosen = req.body.answers[q.id];
-      if (!chosen) continue;
-      const option = q.options.find((o) => o.id === chosen);
+      // A role-play's answer is the transcript the AI service sent (BE-062), not the candidate's.
+      const given = q.responseType === AI_ROLEPLAY ? c.answers?.[q.id] : req.body.answers[q.id];
+      if (!given) continue;
+      answers[q.id] = given;
+      if (q.responseType === WRITTEN || q.responseType === AI_ROLEPLAY) {
+        toMark += 1;
+        continue;
+      }
+      const option = q.options.find((o) => o.id === given);
       if (!option) throw AppError.badRequest('One of the answers is not an option of its question');
-      answers[q.id] = chosen;
       if (option.isCorrect) correct += 1;
     }
     const total = questions.length;
-    const score = total ? Math.round((correct / total) * 100) : 0;
+    // Unanswered written questions score 0; answered ones wait for a person to mark them.
+    const score = toMark ? null : scoreOf(correct, {}, total);
     const done = await prisma.candidateAssessment.updateMany({
       where: { id: c.id, submittedAt: null },
       data: { submittedAt: new Date(), answers, correct, total, score },
     });
     if (!done.count)
       throw new AppError(409, 'ALREADY_SUBMITTED', 'You have already completed this assessment');
-    await prisma.application.update({ where: { id: c.application.id }, data: { assessmentScore: score } });
-    const late = isLate({ startedAt: c.startedAt, submittedAt: new Date() }, c.assessment.durationMinutes);
+    if (score !== null) {
+      await prisma.application.update({ where: { id: c.application.id }, data: { assessmentScore: score } });
+    }
+    await logEvent(c.id, 'attempt', 'submitted');
+    const late = isLate(
+      { startedAt: c.startedAt, submittedAt: new Date(), extraTime: c.extraTime },
+      c.assessment.durationMinutes,
+    );
+    const result =
+      score === null ? `${toMark} written answer${toMark === 1 ? '' : 's'} to mark` : `${score}%`;
     await tellRecruiters(c.application.organisationId, c.application.vacancyId, {
       kind: 'candidate_assessment_completed',
-      title: `${c.application.fullName} completed "${c.assessment.name}": ${score}%${late ? ' (late)' : ''}`,
+      title: `${c.application.fullName} completed "${c.assessment.name}": ${result}${late ? ' (late)' : ''}`,
       link: `/recruitment/applications/${c.application.id}`,
     });
     res.json({ submitted: true });
+  },
+);
+
+const eventBody = (types) => z.object({ type: z.enum(types), note: z.string().trim().max(500).optional() });
+
+/** The candidate's attempt, if it still takes events: not submitted, and started or still open. */
+async function loggingAttempt(token) {
+  const c = await candidateAssessment(token);
+  if (c.submittedAt)
+    throw new AppError(409, 'ALREADY_SUBMITTED', 'You have already completed this assessment');
+  if (!c.startedAt && c.expiresAt <= new Date())
+    throw new AppError(410, 'LINK_EXPIRED', 'This link has expired');
+  return c;
+}
+
+// POST /public/assessments/:token/events { type: opened|autosaved|support_requested|time_expired, note? } -> 204
+// What the candidate's page reports for HR; BCMS records started, resumed and submitted itself.
+publicRecruitmentRouter.post(
+  '/assessments/:token/events',
+  logs,
+  validate({ params: tokenParams, body: eventBody(CANDIDATE_ATTEMPT_EVENTS) }),
+  async (req, res) => {
+    const c = await loggingAttempt(req.validated.params.token);
+    await addCandidateEvent(c.id, 'attempt', req.body.type, req.body.note);
+    res.status(204).end();
+  },
+);
+
+// POST /public/assessments/:token/camera { type: agreed|on|off|alternative_requested, note? } -> 204
+// The camera log: times only, never images, and never scored. 422 CAMERA_OFF when the vacancy does not use it.
+publicRecruitmentRouter.post(
+  '/assessments/:token/camera',
+  logs,
+  validate({ params: tokenParams, body: eventBody(CANDIDATE_CAMERA_EVENTS) }),
+  async (req, res) => {
+    const c = await loggingAttempt(req.validated.params.token);
+    if (c.application.vacancy.camera === 'off') {
+      throw new AppError(422, 'CAMERA_OFF', 'This assessment does not use the camera');
+    }
+    await addCandidateEvent(c.id, 'camera', req.body.type, req.body.note);
+    res.status(204).end();
   },
 );
 
@@ -350,13 +451,15 @@ async function candidateInterview(token) {
   const i = await prisma.candidateInterview.findUnique({
     where: { tokenHash: hashOf(token) },
     include: {
+      // HR's camera waiver, if any.
+      events: { where: { kind: 'camera', type: 'waived' }, select: { id: true }, take: 1 },
       application: {
         select: {
           id: true,
           fullName: true,
           organisationId: true,
           vacancyId: true,
-          vacancy: { select: { title: true, organisation: { select: { name: true } } } },
+          vacancy: { select: { title: true, camera: true, organisation: { select: { name: true } } } },
         },
       },
     },
@@ -365,7 +468,7 @@ async function candidateInterview(token) {
   return i;
 }
 
-// GET /public/interviews/:token -> { organisation, vacancy, state, expiresAt, questions }
+// GET /public/interviews/:token -> { organisation, vacancy, camera, cameraWaived, candidate, state, expiresAt, questions }
 publicRecruitmentRouter.get(
   '/interviews/:token',
   reads,
@@ -375,6 +478,9 @@ publicRecruitmentRouter.get(
     res.json({
       organisation: i.application.vacancy.organisation.name,
       vacancy: i.application.vacancy.title,
+      camera: i.application.vacancy.camera,
+      // HR let this candidate take part without the camera the vacancy requires.
+      cameraWaived: Boolean(i.events?.length),
       candidate: firstNameOf(i.application.fullName),
       state: i.submittedAt ? 'submitted' : i.expiresAt <= new Date() ? 'expired' : 'open',
       expiresAt: i.expiresAt,
@@ -406,12 +512,65 @@ publicRecruitmentRouter.post(
       data: { answers, consentAt: new Date(), submittedAt: new Date() },
     });
     if (!done.count) throw new AppError(409, 'ALREADY_SUBMITTED', 'You have already sent your answers');
+    await logInterviewEvent(i.id, 'attempt', 'submitted');
     await tellRecruiters(i.application.organisationId, i.application.vacancyId, {
       kind: 'candidate_interview_completed',
       title: `${i.application.fullName} answered the interview questions`,
       link: `/recruitment/applications/${i.application.id}`,
     });
     res.json({ submitted: true });
+  },
+);
+
+/** The candidate's interview, if it still takes events: not submitted and not expired. */
+async function loggingInterview(token) {
+  const i = await candidateInterview(token);
+  if (i.submittedAt) throw new AppError(409, 'ALREADY_SUBMITTED', 'You have already sent your answers');
+  if (i.expiresAt <= new Date()) throw new AppError(410, 'LINK_EXPIRED', 'This link has expired');
+  return i;
+}
+
+/** Tells the hiring team about a candidate's request, with their message. */
+async function tellAboutRequest(i, type, note) {
+  const what = INTERVIEW_REQUESTS[type];
+  if (!what) return;
+  await tellRecruiters(i.application.organisationId, i.application.vacancyId, {
+    kind: 'candidate_interview_request',
+    title: `${i.application.fullName} ${what} the interview for ${i.application.vacancy.title}`,
+    body: note || null,
+    link: `/recruitment/applications/${i.application.id}`,
+  });
+}
+
+// POST /public/interviews/:token/events { type: opened|technical_issue|reschedule_requested|consent_declined, note? } -> 204
+// What the candidate's interview page reports for HR; requests are also sent to the hiring team.
+publicRecruitmentRouter.post(
+  '/interviews/:token/events',
+  logs,
+  validate({ params: tokenParams, body: eventBody(CANDIDATE_INTERVIEW_EVENTS) }),
+  async (req, res) => {
+    const i = await loggingInterview(req.validated.params.token);
+    await addInterviewEvent(i.id, 'attempt', req.body.type, req.body.note);
+    await tellAboutRequest(i, req.body.type, req.body.note);
+    res.status(204).end();
+  },
+);
+
+// POST /public/interviews/:token/camera { type: agreed|on|off|alternative_requested, note? } -> 204
+// The interview's camera log: times only, never images, and never scored. 422 CAMERA_OFF when the
+// vacancy does not use the camera.
+publicRecruitmentRouter.post(
+  '/interviews/:token/camera',
+  logs,
+  validate({ params: tokenParams, body: eventBody(CANDIDATE_CAMERA_EVENTS) }),
+  async (req, res) => {
+    const i = await loggingInterview(req.validated.params.token);
+    if (i.application.vacancy.camera === 'off') {
+      throw new AppError(422, 'CAMERA_OFF', 'This interview does not use the camera');
+    }
+    await addInterviewEvent(i.id, 'camera', req.body.type, req.body.note);
+    await tellAboutRequest(i, req.body.type, req.body.note);
+    res.status(204).end();
   },
 );
 

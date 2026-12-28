@@ -3,7 +3,11 @@ import { randomUUID } from 'node:crypto';
 import { prisma } from '../../lib/prisma.js';
 import { skillKeyOf } from '../../lib/skillKey.js';
 import { AppError } from '../../utils/AppError.js';
+import { AI_ROLEPLAY, markedByPerson } from '../../lib/assessmentOptions.js';
+import { transcriptText } from '../../lib/roleplay.js';
+import { usable, versionToGive, asGiven } from '../recruitment/assessmentVersions.js';
 import { isAgreed, profileVersion } from '../ai/ai.mappers.js';
+import { aiEvent } from '../../lib/aiEvents.js';
 
 /**
  * AI Talent Assessment: an approved assessment from the organisation's library (OrgAssessment),
@@ -114,10 +118,10 @@ export async function assign(auth, { orgAssessmentId, employeeIds, type, dueAt, 
   const organisationId = auth.organisationId;
   const instrument = await prisma.orgAssessment.findFirst({
     where: { id: orgAssessmentId, organisationId },
-    select: { id: true, name: true, status: true, _count: { select: { questions: true } } },
+    select: { id: true, name: true, status: true, version: true, _count: { select: { questions: true } } },
   });
   if (!instrument) throw notFound();
-  if (instrument.status !== 'approved') {
+  if (!usable(instrument)) {
     throw new AppError(
       422,
       'ASSESSMENT_NOT_APPROVED',
@@ -175,6 +179,8 @@ export async function assign(auth, { orgAssessmentId, employeeIds, type, dueAt, 
             data: {
               organisationId,
               orgAssessmentId,
+              // The employee keeps this version even if the assessment is revised later.
+              orgAssessmentVersion: versionToGive(instrument),
               employeeId: id,
               jobRoleId: employee.jobRole.id,
               roleProfileVersion: profileVersion(employee.jobRole),
@@ -213,10 +219,25 @@ async function forAssessor(auth, id, select) {
   if (!canView(auth)) throw notFound();
   const assessment = await prisma.talentAssessment.findFirst({
     where: { id, organisationId: auth.organisationId },
-    select,
+    select: select.orgAssessment ? { ...select, orgAssessmentId: true, orgAssessmentVersion: true } : select,
   });
   if (!assessment) throw notFound();
-  return assessment;
+  return asTaken(assessment);
+}
+
+/** The library assessment as the employee was given it: its saved version's questions, purpose and time. */
+async function asTaken(a) {
+  if (!a.orgAssessmentVersion || !a.orgAssessment) return a;
+  const given = await asGiven(a.orgAssessmentId, a.orgAssessmentVersion);
+  return {
+    ...a,
+    orgAssessment: {
+      ...a.orgAssessment,
+      purpose: given.purpose,
+      durationMinutes: given.durationMinutes,
+      questions: given.questions,
+    },
+  };
 }
 
 /** BE-063: an assessor confirms a score for one rubric row. Every row scored makes it "reviewed". */
@@ -310,6 +331,8 @@ const questionsSelect = {
     text: true,
     responseType: true,
     competency: true,
+    rubric: true,
+    scenarioId: true,
     options: { orderBy: { position: 'asc' }, select: { id: true, text: true, isCorrect: true } },
   },
 };
@@ -320,21 +343,35 @@ async function forSubject(auth, id) {
     where: { id, organisationId: auth.organisationId, employee: { userId: auth.userId, removedAt: null } },
     select: {
       id: true,
+      employeeId: true,
       title: true,
       type: true,
       status: true,
       dueAt: true,
       startedAt: true,
+      roleplays: true,
+      orgAssessmentId: true,
+      orgAssessmentVersion: true,
       orgAssessment: { select: { purpose: true, durationMinutes: true, questions: questionsSelect } },
     },
   });
   if (!assessment) throw notFound();
-  return assessment;
+  return asTaken(assessment);
 }
 
+// A question answered by picking an option is a situational-judgement item; a written question is
+// answered in the person's own words, as a scenario item with no options; an AI role-play is answered
+// by its transcript (BE-062).
+const itemType = (q) =>
+  q.responseType === AI_ROLEPLAY
+    ? 'ai_roleplay'
+    : markedByPerson(q.responseType)
+      ? 'scenario'
+      : 'situational_judgement';
+const roleplayScenario = (q) => q.responseType === AI_ROLEPLAY && { scenario_id: q.scenarioId ?? null };
+
 /**
- * BE-069: the questions without the answer key. Every library question is answered by picking one
- * option, so each item is a situational-judgement item. Opening it the first time starts it.
+ * BE-069: the questions without the answer key. Opening it the first time starts it.
  */
 export async function delivery(auth, id) {
   const assessment = await forSubject(auth, id);
@@ -359,19 +396,22 @@ export async function delivery(auth, id) {
       due_at: iso(assessment.dueAt),
       items: questions.map((q) => ({
         item_id: q.id,
-        type: 'situational_judgement',
+        type: itemType(q),
         title: q.title,
         stem: q.text,
         competency: q.competency,
-        options: q.options.map((o) => ({ option_key: o.id, text: o.text })),
+        options: markedByPerson(q.responseType)
+          ? null
+          : q.options.map((o) => ({ option_key: o.id, text: o.text })),
         rating_scale: null,
         estimated_minutes: minutes,
+        ...roleplayScenario(q),
       })),
     },
   };
 }
 
-/** BE-073: the employee's answers, all at once. Every question needs one of its options. */
+/** BE-073: the employee's answers, all at once. Every question needs one of its options, or written text. */
 export async function submit(auth, id, { responses }) {
   const assessment = await forSubject(auth, id);
   if (!OPEN.includes(assessment.status)) {
@@ -383,6 +423,8 @@ export async function submit(auth, id, { responses }) {
     const question = questions.get(r.item_id);
     if (!question)
       throw new AppError(422, 'UNKNOWN_ITEM', 'A response is for a question not in this assessment');
+    // A role-play is answered by the transcript the AI service sent, below.
+    if (question.responseType === AI_ROLEPLAY) continue;
     if (r.selected_option_key && !question.options.some((o) => o.id === r.selected_option_key)) {
       throw new AppError(422, 'UNKNOWN_OPTION', `"${question.title}" has no such option`);
     }
@@ -392,7 +434,13 @@ export async function submit(auth, id, { responses }) {
       rating: r.rating ?? null,
     };
   }
-  const missing = [...questions.values()].filter((q) => !answers[q.id]?.optionId).map((q) => q.title);
+  for (const q of questions.values()) {
+    const roleplay = q.responseType === AI_ROLEPLAY && assessment.roleplays?.[q.id];
+    if (roleplay) answers[q.id] = { optionId: null, text: transcriptText(roleplay.transcript), rating: null };
+  }
+  const missing = [...questions.values()]
+    .filter((q) => (markedByPerson(q.responseType) ? !answers[q.id]?.text : !answers[q.id]?.optionId))
+    .map((q) => q.title);
   if (missing.length) {
     throw new AppError(422, 'RESPONSES_INCOMPLETE', 'Answer every question before submitting', { missing });
   }
@@ -407,6 +455,15 @@ export async function submit(auth, id, { responses }) {
     },
     select: { id: true },
   });
+  await aiEvent(
+    auth.organisationId,
+    'talent.assessment.submitted',
+    { type: 'talent_assessment', id },
+    {
+      assessment_id: id,
+      employee_id: assessment.employeeId,
+    },
+  );
   return { status: 'submitted', submitted_at: now.toISOString() };
 }
 
@@ -454,13 +511,18 @@ export async function forAi(auth, id) {
 
 /** BE-061: the submitted responses (none until the employee submits). */
 export async function responsesForAi(auth, id) {
-  const a = await forAssessor(auth, id, { responses: true, submittedAt: true });
+  const a = await forAssessor(auth, id, {
+    responses: true,
+    submittedAt: true,
+    orgAssessment: { select: { questions: { select: { id: true, responseType: true } } } },
+  });
   if (!a.submittedAt) return { items: [], next_cursor: null };
+  const types = new Map(a.orgAssessment.questions.map((q) => [q.id, itemType(q)]));
   return {
     items: Object.entries(a.responses).map(([questionId, r]) => ({
       item_id: questionId,
       library_item_id: questionId,
-      item_type: 'situational_judgement',
+      item_type: types.get(questionId) ?? 'situational_judgement',
       response_text: r.text,
       file_ids: [],
       submitted_at: iso(a.submittedAt),
@@ -473,8 +535,9 @@ export async function responsesForAi(auth, id) {
 }
 
 /**
- * BE-068: the questions with the answer key. A correct option scores 5 and the others 1. A
- * question's competency is matched to a rubric skill by name, for its skill and target level.
+ * BE-068: the questions with the answer key. A correct option scores 5 and the others 1; a written
+ * question has no options and its rubric is the marking guide. A question's competency is matched to
+ * a rubric skill by name, for its skill and target level.
  */
 export async function itemsForAi(auth, id) {
   const a = await forAssessor(auth, id, {
@@ -487,19 +550,24 @@ export async function itemsForAi(auth, id) {
       const skill = skills.get(q.competency.trim().toLowerCase());
       return {
         library_item_id: q.id,
-        type: 'situational_judgement',
+        type: itemType(q),
         title: q.title,
         stem: q.text,
         skill_ids: skill ? [skill.skillKey] : [],
         target_level: skill?.requiredLevel ?? null,
         expected_indicator_ids: [],
-        options: q.options.map((o) => ({
-          option_key: o.id,
-          text: o.text,
-          score: o.isCorrect ? 5 : 1,
-          indicator_ids: [],
-        })),
+        options: markedByPerson(q.responseType)
+          ? null
+          : q.options.map((o) => ({
+              option_key: o.id,
+              text: o.text,
+              score: o.isCorrect ? 5 : 1,
+              indicator_ids: [],
+            })),
+        // Marking bands need a level each; a written question's rubric is free text.
         marking_guide: [],
+        ...(markedByPerson(q.responseType) && { rubric: q.rubric }),
+        ...roleplayScenario(q),
         respondent: 'subject',
       };
     }),

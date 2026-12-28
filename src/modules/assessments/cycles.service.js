@@ -6,6 +6,7 @@ import { AGREED_PROFILE_STATUSES } from '../../lib/profileStatus.js';
 import { skillKeyOf } from '../../lib/skillKey.js';
 import { listVisibleAssessments, syncCapabilities } from './assessments.service.js';
 import { inDepartment } from '../../lib/departments.js';
+import { aiEvent } from '../../lib/aiEvents.js';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const day = (d) => (d ? d.toISOString().slice(0, 10) : null);
@@ -397,17 +398,30 @@ export async function releaseResults(auth, id) {
   const actor = await actorName(auth.userId);
   const now = new Date();
   for (const a of ready) {
-    await prisma.$transaction(async (tx) => {
+    const released = await prisma.$transaction(async (tx) => {
       const done = await tx.assessment.updateMany({
         where: { id: a.id, releasedAt: null },
         data: { releasedAt: now },
       });
-      if (done.count === 0) return;
-      await syncCapabilities(tx, a, a.items, a.reviewerUserId);
+      if (done.count === 0) return false;
+      await syncCapabilities(tx, a, a.items, a.reviewerUserId, { announce: false });
       await tx.assessmentEvent.create({
         data: { assessmentId: a.id, actorUserId: auth.userId, actorName: actor, action: 'Results released' },
       });
+      return true;
     });
+    if (released) {
+      await aiEvent(
+        auth.organisationId,
+        'assessment.cycle.completed',
+        { type: 'employee', id: a.employeeId },
+        {
+          employee_id: a.employeeId,
+          assessment_id: a.id,
+          cycle_id: id,
+        },
+      );
+    }
   }
   const people = await prisma.employee.findMany({
     where: { id: { in: ready.map((a) => a.employeeId) } },

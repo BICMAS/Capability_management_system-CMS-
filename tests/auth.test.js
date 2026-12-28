@@ -8,6 +8,7 @@ vi.mock('../src/lib/prisma.js', () => {
     user: { findUnique: vi.fn(), update: vi.fn() },
     passwordSetupToken: { findUnique: vi.fn(), updateMany: vi.fn(), create: vi.fn() },
     mfaChallenge: { create: vi.fn(), findUnique: vi.fn(), updateMany: vi.fn(), update: vi.fn() },
+    mfaBackupCode: { findMany: vi.fn(), deleteMany: vi.fn(), createMany: vi.fn(), updateMany: vi.fn() },
     revokedToken: { upsert: vi.fn(), deleteMany: vi.fn() },
     organisation: { findFirst: vi.fn(), findUnique: vi.fn(), update: vi.fn() },
     $transaction: vi.fn((fn) => fn(prisma)),
@@ -368,6 +369,99 @@ describe('sign-in security', () => {
     prisma.mfaChallenge.updateMany.mockResolvedValueOnce({ count: 0 });
     res = await request(app).post('/api/v1/auth/mfa/verify').send({ mfaToken: 'mfa-token', code: '123456' });
     expect(res.body.error.code).toBe('TOO_MANY_ATTEMPTS');
+  });
+
+  describe('backup codes', () => {
+    const bearer = () => ({ Authorization: `Bearer ${signAccessToken(user)}` });
+    const challengeFor = async () => {
+      const { hashToken: h } = await import('../src/lib/invites.js');
+      return {
+        id: 'c0000000-0000-4000-8000-000000000002',
+        userId: user.id,
+        tokenHash: h('mfa-token'),
+        codeHash: 'not-this',
+        expiresAt: new Date(Date.now() + 60_000),
+        attempts: 0,
+        usedAt: null,
+        lastSentAt: new Date(),
+        sends: 1,
+        user,
+      };
+    };
+
+    it('makes 10 new codes, shown once, replacing the old ones', async () => {
+      prisma.$transaction.mockImplementationOnce(async (ops) => Promise.all(ops));
+      const res = await request(app)
+        .post('/api/v1/auth/mfa/backup-codes')
+        .set(bearer())
+        .send({ password: PASSWORD });
+      expect(res.status).toBe(201);
+      expect(res.body.codes).toHaveLength(10);
+      expect(new Set(res.body.codes).size).toBe(10);
+      for (const code of res.body.codes)
+        expect(code).toMatch(/^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/);
+      expect(prisma.mfaBackupCode.deleteMany).toHaveBeenCalledWith({ where: { userId: user.id } });
+      const stored = prisma.mfaBackupCode.createMany.mock.calls[0][0].data;
+      expect(stored).toHaveLength(10);
+      // Only hashes are kept.
+      expect(JSON.stringify(stored)).not.toContain(res.body.codes[0].replaceAll('-', ''));
+    });
+
+    it('needs the current password to make them', async () => {
+      const res = await request(app)
+        .post('/api/v1/auth/mfa/backup-codes')
+        .set(bearer())
+        .send({ password: 'wrong-password' });
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe('INVALID_PASSWORD');
+      expect(prisma.mfaBackupCode.createMany).not.toHaveBeenCalled();
+    });
+
+    it('says how many are left', async () => {
+      const at = new Date('2026-12-20T09:00:00Z');
+      prisma.mfaBackupCode.findMany.mockResolvedValue([
+        { usedAt: null, createdAt: at },
+        { usedAt: at, createdAt: at },
+      ]);
+      const res = await request(app).get('/api/v1/auth/mfa/backup-codes').set(bearer());
+      expect(res.body).toEqual({ total: 2, remaining: 1, createdAt: at.toISOString() });
+    });
+
+    it('signs in with an unused backup code, typed any way, and uses it up', async () => {
+      prisma.mfaChallenge.findUnique.mockResolvedValue(await challengeFor());
+      prisma.mfaChallenge.updateMany.mockResolvedValue({ count: 1 });
+      prisma.mfaBackupCode.updateMany.mockResolvedValue({ count: 1 });
+      const res = await request(app)
+        .post('/api/v1/auth/mfa/verify')
+        .send({ mfaToken: 'mfa-token', backupCode: 'abcd-efgh 2345' });
+      expect(res.status).toBe(200);
+      expect(res.body.accessToken).toBeTruthy();
+      const { where } = prisma.mfaBackupCode.updateMany.mock.calls[0][0];
+      const { createHash } = await import('node:crypto');
+      expect(where).toEqual({
+        userId: user.id,
+        codeHash: createHash('sha256').update(`backup:${user.id}:ABCDEFGH2345`).digest('hex'),
+        usedAt: null,
+      });
+    });
+
+    it('refuses a used or wrong backup code, counting the attempt', async () => {
+      prisma.mfaChallenge.findUnique.mockResolvedValue(await challengeFor());
+      prisma.mfaChallenge.updateMany.mockResolvedValue({ count: 1 });
+      prisma.mfaBackupCode.updateMany.mockResolvedValue({ count: 0 });
+      const res = await request(app)
+        .post('/api/v1/auth/mfa/verify')
+        .send({ mfaToken: 'mfa-token', backupCode: 'ABCD-EFGH-2345' });
+      expect(res.status).toBe(400);
+      expect(res.body.error).toMatchObject({ code: 'INVALID_CODE', details: { attemptsLeft: 4 } });
+    });
+
+    it('takes the emailed code or a backup code, not both', async () => {
+      const res = await request(app)
+        .post('/api/v1/auth/mfa/verify')
+        .send({ mfaToken: 'mfa-token', code: '123456', backupCode: 'ABCD-EFGH-2345' });
+      expect(res.status).toBe(400);
+    });
   });
 
   it('answers forgot-password the same for unknown emails', async () => {

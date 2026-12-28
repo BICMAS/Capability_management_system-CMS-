@@ -59,6 +59,9 @@ model Organisation {
   microsoftTenantId   String?            @map("microsoft_tenant_id")
   // Organisation settings: branding, contact, and the profile and skill rules.
   contactEmail        String?            @map("contact_email")
+  // What the organisation does (free text, e.g. "Banking") and where it is based (ISO 3166 code, e.g. "NG").
+  industry            String?
+  country             String?
   logo                Bytes?
   logoMimeType        String?            @map("logo_mime_type")
   primaryColour       String?            @map("primary_colour")
@@ -99,8 +102,10 @@ model Organisation {
   vacancies         Vacancy[]
   applications      Application[]
   cvBank            CvBankEntry[]
+  candidateEmails   CandidateEmail[]
   talentAssessments TalentAssessment[]
   developmentPlans  DevelopmentPlan[]
+  aiInboundEvents   AiInboundEvent[]
 
   @@map("organisations")
 }
@@ -151,6 +156,7 @@ model User {
   passwordTokens       PasswordSetupToken[]
   revokedTokens        RevokedToken[]
   mfaChallenges        MfaChallenge[]
+  mfaBackupCodes       MfaBackupCode[]
   notifications        Notification[]
   // The employee record this sign-in account belongs to, if any.
   employee             Employee?
@@ -218,6 +224,21 @@ model MfaChallenge {
 
   @@index([userId])
   @@map("mfa_challenges")
+}
+
+/// Single-use codes for signing in when the emailed code can't be received. Stored only as hashes;
+/// making new codes replaces the old ones.
+model MfaBackupCode {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  codeHash  String    @map("code_hash")
+  usedAt    DateTime? @map("used_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("mfa_backup_codes")
 }
 
 // Authenticated API requests made by a tenant's users, counted per UTC hour.
@@ -304,13 +325,14 @@ model JobRole {
   createdAt            DateTime      @default(now()) @map("created_at")
   updatedAt            DateTime      @updatedAt @map("updated_at")
 
-  organisation Organisation            @relation(fields: [organisationId], references: [id], onDelete: Restrict)
-  department   Department              @relation(fields: [departmentId], references: [id], onDelete: Restrict)
-  employees    Employee[]
-  skills       JobRoleSkill[]
-  assessments  Assessment[]
-  versions     JobRoleProfileVersion[]
-  vacancies    Vacancy[]
+  organisation   Organisation            @relation(fields: [organisationId], references: [id], onDelete: Restrict)
+  department     Department              @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  employees      Employee[]
+  skills         JobRoleSkill[]
+  assessments    Assessment[]
+  versions       JobRoleProfileVersion[]
+  vacancies      Vacancy[]
+  orgAssessments OrgAssessmentRole[]
 
   @@unique([departmentId, title])
   @@index([organisationId, status])
@@ -391,6 +413,7 @@ model Employee {
   training          TrainingItem[]
   talentAssessments TalentAssessment[]
   developmentPlans  DevelopmentPlan[]
+  aiInboundEvents   AiInboundEvent[]
 
   @@unique([organisationId, employeeCode])
   @@unique([organisationId, email])
@@ -830,6 +853,11 @@ model Skill {
   description    String   @default("")
   // An external code, e.g. a SFIA skill code. Gives the skill its skillKey when set.
   ref            String?
+  // What each level looks like for this skill: [{ level, label, description, indicators }].
+  // Levels it does not describe use the organisation's level framework.
+  levels         Json?
+  // draft, published or retired. Only a published skill is active (offered for profiles and records).
+  status         String   @default("published")
   isActive       Boolean  @default(true) @map("is_active")
   createdAt      DateTime @default(now()) @map("created_at")
   updatedAt      DateTime @updatedAt @map("updated_at")
@@ -891,6 +919,12 @@ model PersonalEvidence {
   kind           EvidenceKind
   notes          String       @default("")
   workDate       DateTime?    @map("work_date") @db.Date
+  // The line manager's review: accepted or needs_more (null: not reviewed yet).
+  reviewStatus   String?      @map("review_status")
+  reviewNote     String?      @map("review_note")
+  reviewedById   String?      @map("reviewed_by_id") @db.Uuid
+  reviewedByName String?      @map("reviewed_by_name")
+  reviewedAt     DateTime?    @map("reviewed_at")
   createdAt      DateTime     @default(now()) @map("created_at")
 
   organisation Organisation           @relation(fields: [organisationId], references: [id], onDelete: Restrict)
@@ -970,6 +1004,9 @@ model LearningResource {
   skillNames      String[] @default([]) @map("skill_names")
   // The level it takes a learner to (1-7), if stated.
   level           Int?
+  // The AI service's coaching scenario this resource opens (BE-082); the AI catalogue then lists it
+  // as kind ai_coaching.
+  scenarioId      String?  @map("scenario_id")
   isActive        Boolean  @default(true) @map("is_active")
   createdAt       DateTime @default(now()) @map("created_at")
   updatedAt       DateTime @updatedAt @map("updated_at")
@@ -1155,6 +1192,12 @@ model OrgAssessment {
   passMark          Int?      @map("pass_mark")
   // draft, awaiting_approval, returned, approved or retired
   status            String    @default("draft")
+  // The latest approved version (0: never approved). A draft with a version above 0 is a revision;
+  // the latest approved version stays in use meanwhile.
+  version           Int       @default(0)
+  // The latest approved version's pass mark: application outcomes use it, so editing a revision
+  // changes nothing until it is approved.
+  approvedPassMark  Int?      @map("approved_pass_mark")
   returnNote        String?   @map("return_note")
   submittedAt       DateTime? @map("submitted_at")
   submittedById     String?   @map("submitted_by_id") @db.Uuid
@@ -1164,28 +1207,77 @@ model OrgAssessment {
   createdAt         DateTime  @default(now()) @map("created_at")
   updatedAt         DateTime  @updatedAt @map("updated_at")
 
-  organisation Organisation            @relation(fields: [organisationId], references: [id], onDelete: Restrict)
-  questions    OrgAssessmentQuestion[]
-  vacancies    Vacancy[]
-  candidates   CandidateAssessment[]
-  talent       TalentAssessment[]
+  organisation       Organisation            @relation(fields: [organisationId], references: [id], onDelete: Restrict)
+  questions          OrgAssessmentQuestion[]
+  vacancies          Vacancy[]               @relation("VacancyAssessment")
+  interviewVacancies Vacancy[]               @relation("VacancyInterviewQuestionSet")
+  candidates         CandidateAssessment[]
+  talent             TalentAssessment[]
+  versions           OrgAssessmentVersion[]
+  roles              OrgAssessmentRole[]
 
   @@index([organisationId, status])
   @@map("org_assessments")
 }
 
-model OrgAssessmentQuestion {
-  id           String   @id @default(uuid()) @db.Uuid
+/// The job roles an organisation assessment is for.
+model OrgAssessmentRole {
   assessmentId String   @map("assessment_id") @db.Uuid
-  position     Int
-  title        String
-  text         String
-  responseType String   @map("response_type")
-  competency   String
-  difficulty   String
-  rubric       String   @default("")
+  jobRoleId    String   @map("job_role_id") @db.Uuid
   createdAt    DateTime @default(now()) @map("created_at")
-  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  assessment OrgAssessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  jobRole    JobRole       @relation(fields: [jobRoleId], references: [id], onDelete: Cascade)
+
+  @@id([assessmentId, jobRoleId])
+  @@index([jobRoleId])
+  @@map("org_assessment_roles")
+}
+
+/// What an organisation assessment was when it was approved: kept so results stay scored against
+/// the exact questions and answer key the person was given.
+model OrgAssessmentVersion {
+  id             String   @id @default(uuid()) @db.Uuid
+  assessmentId   String   @map("assessment_id") @db.Uuid
+  version        Int
+  // { name, purpose, assessmentType, roleFamily, targetProficiency, durationMinutes, competencies,
+  //   passMark, questions: [{ id, position, title, text, responseType, competency, difficulty, rubric,
+  //   options: [{ id, text, isCorrect }] }] }
+  snapshot       Json
+  approvedById   String?  @map("approved_by_id") @db.Uuid
+  approvedByName String   @default("") @map("approved_by_name")
+  approvedAt     DateTime @default(now()) @map("approved_at")
+
+  assessment OrgAssessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+
+  @@unique([assessmentId, version])
+  @@map("org_assessment_versions")
+}
+
+model OrgAssessmentQuestion {
+  id             String    @id @default(uuid()) @db.Uuid
+  assessmentId   String    @map("assessment_id") @db.Uuid
+  position       Int
+  title          String
+  text           String
+  responseType   String    @map("response_type")
+  competency     String
+  difficulty     String
+  rubric         String    @default("")
+  // For AI_ROLEPLAY questions: the AI service's role-play scenario (BE-082).
+  scenarioId     String?   @map("scenario_id")
+  // Where the question came from, for review and audit (null: written by a person here):
+  // { kind: "ai", model, promptVersion, generatedAt, draftId, source } or { kind: "template", source }
+  origin         Json?
+  // An approver's decision on this question while the assessment is in review: approved, returned
+  // or rejected (null: not reviewed). Editing the question clears it.
+  reviewDecision String?   @map("review_decision")
+  reviewComment  String?   @map("review_comment")
+  reviewedById   String?   @map("reviewed_by_id") @db.Uuid
+  reviewedByName String?   @map("reviewed_by_name")
+  reviewedAt     DateTime? @map("reviewed_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
 
   assessment OrgAssessment         @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
   options    OrgAssessmentOption[]
@@ -1208,74 +1300,104 @@ model OrgAssessmentOption {
 }
 
 model Vacancy {
-  id                  String    @id @default(uuid()) @db.Uuid
-  organisationId      String    @map("organisation_id") @db.Uuid
-  jobRoleId           String?   @map("job_role_id") @db.Uuid
-  departmentId        String?   @map("department_id") @db.Uuid
-  assessmentId        String?   @map("assessment_id") @db.Uuid
-  hiringManagerUserId String?   @map("hiring_manager_user_id") @db.Uuid
-  title               String
-  description         String    @default("")
-  location            String    @default("")
+  id                     String    @id @default(uuid()) @db.Uuid
+  organisationId         String    @map("organisation_id") @db.Uuid
+  jobRoleId              String?   @map("job_role_id") @db.Uuid
+  departmentId           String?   @map("department_id") @db.Uuid
+  assessmentId           String?   @map("assessment_id") @db.Uuid
+  hiringManagerUserId    String?   @map("hiring_manager_user_id") @db.Uuid
+  title                  String
+  description            String    @default("")
+  // What candidates agree to when applying; {organisation} is the organisation's name. Null: the default wording.
+  consentText            String?   @map("consent_text")
+  location               String    @default("")
   // full_time, part_time, contract, temporary or internship
-  employmentType      String    @default("full_time") @map("employment_type")
+  employmentType         String    @default("full_time") @map("employment_type")
   // on_site, hybrid or remote
-  workplace           String    @default("on_site")
-  salaryMin           Int?      @map("salary_min")
-  salaryMax           Int?      @map("salary_max")
-  currency            String?
-  openings            Int       @default(1)
-  closingDate         DateTime? @map("closing_date") @db.Date
+  workplace              String    @default("on_site")
+  salaryMin              Int?      @map("salary_min")
+  salaryMax              Int?      @map("salary_max")
+  currency               String?
+  openings               Int       @default(1)
+  closingDate            DateTime? @map("closing_date") @db.Date
   // draft, awaiting_approval, returned, approved, published, paused or closed
-  status              String    @default("draft")
-  returnNote          String?   @map("return_note")
-  submittedAt         DateTime? @map("submitted_at")
-  submittedById       String?   @map("submitted_by_id") @db.Uuid
-  decidedAt           DateTime? @map("decided_at")
-  decidedById         String?   @map("decided_by_id") @db.Uuid
-  publishedAt         DateTime? @map("published_at")
-  closedAt            DateTime? @map("closed_at")
-  createdById         String?   @map("created_by_id") @db.Uuid
-  createdAt           DateTime  @default(now()) @map("created_at")
-  updatedAt           DateTime  @updatedAt @map("updated_at")
+  status                 String    @default("draft")
+  returnNote             String?   @map("return_note")
+  submittedAt            DateTime? @map("submitted_at")
+  submittedById          String?   @map("submitted_by_id") @db.Uuid
+  decidedAt              DateTime? @map("decided_at")
+  decidedById            String?   @map("decided_by_id") @db.Uuid
+  publishedAt            DateTime? @map("published_at")
+  closedAt               DateTime? @map("closed_at")
+  // Why it was closed (filled, cancelled, on hold…), as the person closing it wrote it.
+  closeReason            String?   @map("close_reason")
+  // The AI-avatar interview stage: whether it runs, its pass mark (0-100) and its approved question set.
+  interviewEnabled       Boolean   @default(false) @map("interview_enabled")
+  interviewPassMark      Int?      @map("interview_pass_mark")
+  interviewQuestionSetId String?   @map("interview_question_set_id") @db.Uuid
+  // Whether candidates keep their camera on in the assessment and interview: off, optional or required.
+  camera                 String    @default("off")
+  createdById            String?   @map("created_by_id") @db.Uuid
+  createdAt              DateTime  @default(now()) @map("created_at")
+  updatedAt              DateTime  @updatedAt @map("updated_at")
 
-  organisation Organisation   @relation(fields: [organisationId], references: [id], onDelete: Restrict)
-  jobRole      JobRole?       @relation(fields: [jobRoleId], references: [id], onDelete: SetNull)
-  department   Department?    @relation(fields: [departmentId], references: [id], onDelete: SetNull)
-  assessment   OrgAssessment? @relation(fields: [assessmentId], references: [id], onDelete: SetNull)
-  applications Application[]
+  organisation         Organisation     @relation(fields: [organisationId], references: [id], onDelete: Restrict)
+  jobRole              JobRole?         @relation(fields: [jobRoleId], references: [id], onDelete: SetNull)
+  department           Department?      @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  assessment           OrgAssessment?   @relation("VacancyAssessment", fields: [assessmentId], references: [id], onDelete: SetNull)
+  interviewQuestionSet OrgAssessment?   @relation("VacancyInterviewQuestionSet", fields: [interviewQuestionSetId], references: [id], onDelete: SetNull)
+  applications         Application[]
+  cvBankFitChecks      CvBankFitCheck[]
+  candidateEmails      CandidateEmail[]
 
   @@index([organisationId, status])
   @@map("vacancies")
 }
 
 model Application {
-  id              String   @id @default(uuid()) @db.Uuid
-  organisationId  String   @map("organisation_id") @db.Uuid
-  vacancyId       String   @map("vacancy_id") @db.Uuid
-  fullName        String   @map("full_name")
+  id              String    @id @default(uuid()) @db.Uuid
+  organisationId  String    @map("organisation_id") @db.Uuid
+  vacancyId       String    @map("vacancy_id") @db.Uuid
+  fullName        String    @map("full_name")
   // Stored lower-cased; one application per email per vacancy.
   email           String
   phone           String?
-  coverLetter     String   @default("") @map("cover_letter")
-  cvFileName      String?  @map("cv_file_name")
-  cvMimeType      String?  @map("cv_mime_type")
+  coverLetter     String    @default("") @map("cover_letter")
+  cvFileName      String?   @map("cv_file_name")
+  cvMimeType      String?   @map("cv_mime_type")
   cv              Bytes?
   // When the candidate agreed to their data being processed for this vacancy.
-  consentAt       DateTime @map("consent_at")
+  consentAt       DateTime  @map("consent_at")
+  // The exact wording the candidate agreed to.
+  consentText     String    @default("") @map("consent_text")
   // new, screening, assessment, interview, offer, hired, rejected or withdrawn
-  status          String   @default("new")
-  assessmentScore Int?     @map("assessment_score")
+  status          String    @default("new")
+  assessmentScore Int?      @map("assessment_score")
   // If the candidate came from the CV bank.
-  cvBankEntryId   String?  @map("cv_bank_entry_id") @db.Uuid
-  createdAt       DateTime @default(now()) @map("created_at")
-  updatedAt       DateTime @updatedAt @map("updated_at")
+  cvBankEntryId   String?   @map("cv_bank_entry_id") @db.Uuid
+  // The latest CV analysis from the AI service: { result, roleTitle, analysedAt, analysedBy: { id, name } }.
+  // A screening signal for HR and the Hiring Manager, not a score.
+  cvAnalysis      Json?     @map("cv_analysis")
+  // HR sent a candidate below the pass mark to the Hiring Manager to review (human review).
+  referredAt      DateTime? @map("referred_at")
+  referralReason  String?   @map("referral_reason")
+  referredById    String?   @map("referred_by_id") @db.Uuid
+  referredByName  String?   @map("referred_by_name")
+  // HR flagged that the CV's text could not be read properly (a scanned image, garbled text...).
+  cvIssueNote     String?   @map("cv_issue_note")
+  cvIssueAt       DateTime? @map("cv_issue_at")
+  cvIssueById     String?   @map("cv_issue_by_id") @db.Uuid
+  cvIssueByName   String?   @map("cv_issue_by_name")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
 
-  organisation Organisation          @relation(fields: [organisationId], references: [id], onDelete: Restrict)
-  vacancy      Vacancy               @relation(fields: [vacancyId], references: [id], onDelete: Cascade)
-  notes        ApplicationNote[]
-  assessments  CandidateAssessment[]
-  interviews   CandidateInterview[]
+  organisation    Organisation          @relation(fields: [organisationId], references: [id], onDelete: Restrict)
+  vacancy         Vacancy               @relation(fields: [vacancyId], references: [id], onDelete: Cascade)
+  notes           ApplicationNote[]
+  assessments     CandidateAssessment[]
+  interviews      CandidateInterview[]
+  hiringDecisions HiringDecision[]
+  emails          CandidateEmail[]
 
   @@unique([vacancyId, email])
   @@index([organisationId, status])
@@ -1298,27 +1420,81 @@ model ApplicationNote {
   @@map("application_notes")
 }
 
+/// A Hiring Manager's decision on a candidate. Every one is kept (the audit trail); the latest is current.
+model HiringDecision {
+  id            String   @id @default(uuid()) @db.Uuid
+  applicationId String   @map("application_id") @db.Uuid
+  // selected, hold, not_progressed or override
+  decision      String
+  // Why: required for hold, not_progressed and override.
+  note          String   @default("")
+  // An override's outcome before and after: qualified or not_progressed.
+  fromOutcome   String?  @map("from_outcome")
+  toOutcome     String?  @map("to_outcome")
+  byUserId      String?  @map("by_user_id") @db.Uuid
+  byName        String   @map("by_name")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  application Application @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+
+  @@index([applicationId, createdAt])
+  @@map("hiring_decisions")
+}
+
 /// An assessment sent to a candidate: a public link (token stored hashed).
 model CandidateAssessment {
-  id            String    @id @default(uuid()) @db.Uuid
-  applicationId String    @map("application_id") @db.Uuid
-  assessmentId  String    @map("assessment_id") @db.Uuid
-  tokenHash     String    @unique @map("token_hash")
-  expiresAt     DateTime  @map("expires_at")
-  startedAt     DateTime? @map("started_at")
-  submittedAt   DateTime? @map("submitted_at")
-  // { [questionId]: optionId }
-  answers       Json      @default("{}")
-  score         Int?
-  correct       Int?
-  total         Int?
-  createdAt     DateTime  @default(now()) @map("created_at")
+  id                String    @id @default(uuid()) @db.Uuid
+  applicationId     String    @map("application_id") @db.Uuid
+  assessmentId      String    @map("assessment_id") @db.Uuid
+  // The approved version the candidate was given (null: invited before versions were kept).
+  assessmentVersion Int?      @map("assessment_version")
+  tokenHash         String    @unique @map("token_hash")
+  expiresAt         DateTime  @map("expires_at")
+  startedAt         DateTime? @map("started_at")
+  submittedAt       DateTime? @map("submitted_at")
+  // { [questionId]: optionId }, or the answer's text for a written question (a role-play's
+  // transcript as text)
+  answers           Json      @default("{}")
+  // AI role-play transcripts the AI service sent (BE-062), as sent:
+  // { [questionId]: { roleplayId, transcript: [{ role, text, createdAt }], startedAt, endedAt, source, receivedAt } }
+  roleplays         Json      @default("{}")
+  // A person's marks for written answers: { [questionId]: { score 0-5, comment, scoredById, scoredByName, scoredAt } }
+  writtenScores     Json      @default("{}") @map("written_scores")
+  // Extra minutes HR gave on top of the assessment's time: [{ minutes, reason, byId, byName, at }]
+  extraTime         Json      @default("[]") @map("extra_time")
+  // Null while written answers are waiting to be marked.
+  score             Int?
+  correct           Int?
+  total             Int?
+  createdAt         DateTime  @default(now()) @map("created_at")
 
-  application Application   @relation(fields: [applicationId], references: [id], onDelete: Cascade)
-  assessment  OrgAssessment @relation(fields: [assessmentId], references: [id], onDelete: Restrict)
+  application Application                @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  assessment  OrgAssessment              @relation(fields: [assessmentId], references: [id], onDelete: Restrict)
+  events      CandidateAssessmentEvent[]
 
   @@index([applicationId])
   @@map("candidate_assessments")
+}
+
+/// What happened during a candidate's assessment, for HR: the attempt (opened, started, resumed,
+/// support requested, extra time, submitted...) and the camera (agreed, on, off, waived...). Times
+/// and short notes only: never images, video or audio, and never scored.
+model CandidateAssessmentEvent {
+  id                    String   @id @default(uuid()) @db.Uuid
+  candidateAssessmentId String   @map("candidate_assessment_id") @db.Uuid
+  // attempt | camera
+  kind                  String
+  type                  String
+  note                  String?
+  // The person, for events HR caused (null: the candidate or BCMS).
+  byId                  String?  @map("by_id") @db.Uuid
+  byName                String?  @map("by_name")
+  createdAt             DateTime @default(now()) @map("created_at")
+
+  candidateAssessment CandidateAssessment @relation(fields: [candidateAssessmentId], references: [id], onDelete: Cascade)
+
+  @@index([candidateAssessmentId, createdAt])
+  @@map("candidate_assessment_events")
 }
 
 /// A written interview sent to a candidate: a public link (token stored hashed).
@@ -1331,14 +1507,40 @@ model CandidateInterview {
   questions     Json
   // { [questionId]: text }
   answers       Json      @default("{}")
+  // A person's marks for the answers: { [questionId]: { score 0-5, maxScore, comment, scoredById, scoredByName, scoredAt } }
+  scores        Json      @default("{}")
+  // 0-100 once every answer is marked (unanswered questions score 0); null until then.
+  score         Int?
   consentAt     DateTime? @map("consent_at")
   submittedAt   DateTime? @map("submitted_at")
   createdAt     DateTime  @default(now()) @map("created_at")
 
-  application Application @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  application Application               @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  events      CandidateInterviewEvent[]
 
   @@index([applicationId])
   @@map("candidate_interviews")
+}
+
+/// What happened during a candidate's written interview, for HR: the link (opened, a problem
+/// reported, a reschedule or another way to take part asked for, submitted) and the camera (agreed,
+/// on, off, waived...). Times and short notes only: never images, video or audio, and never scored.
+model CandidateInterviewEvent {
+  id                   String   @id @default(uuid()) @db.Uuid
+  candidateInterviewId String   @map("candidate_interview_id") @db.Uuid
+  // attempt | camera
+  kind                 String
+  type                 String
+  note                 String?
+  // The person, for events HR caused (null: the candidate or BCMS).
+  byId                 String?  @map("by_id") @db.Uuid
+  byName               String?  @map("by_name")
+  createdAt            DateTime @default(now()) @map("created_at")
+
+  candidateInterview CandidateInterview @relation(fields: [candidateInterviewId], references: [id], onDelete: Cascade)
+
+  @@index([candidateInterviewId, createdAt])
+  @@map("candidate_interview_events")
 }
 
 /// Candidates who agreed to be kept on file. Deleted automatically when consent expires.
@@ -1364,39 +1566,65 @@ model CvBankEntry {
   createdAt         DateTime  @default(now()) @map("created_at")
   updatedAt         DateTime  @updatedAt @map("updated_at")
 
-  organisation Organisation @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  organisation Organisation     @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  fitChecks    CvBankFitCheck[]
+  emails       CandidateEmail[]
 
   @@unique([organisationId, email])
   @@index([consentUntil])
   @@map("cv_bank")
 }
 
+/// How well a CV bank candidate's CV fits a vacancy, from the AI service. The latest per vacancy is kept.
+model CvBankFitCheck {
+  id             String   @id @default(uuid()) @db.Uuid
+  cvBankEntryId  String   @map("cv_bank_entry_id") @db.Uuid
+  vacancyId      String   @map("vacancy_id") @db.Uuid
+  // The AI service's CV analysis against the vacancy's role.
+  result         Json
+  roleTitle      String   @map("role_title")
+  analysedById   String?  @map("analysed_by_id") @db.Uuid
+  analysedByName String   @map("analysed_by_name")
+  analysedAt     DateTime @default(now()) @map("analysed_at")
+
+  entry   CvBankEntry @relation(fields: [cvBankEntryId], references: [id], onDelete: Cascade)
+  vacancy Vacancy     @relation(fields: [vacancyId], references: [id], onDelete: Cascade)
+
+  @@unique([cvBankEntryId, vacancyId])
+  @@map("cv_bank_fit_checks")
+}
+
 /// An approved assessment from the organisation's library, given to an employee to take
 /// (AI Talent Assessment). The AI service reads it to recommend scores; an assessor confirms them.
 model TalentAssessment {
-  id                 String    @id @default(uuid()) @db.Uuid
-  organisationId     String    @map("organisation_id") @db.Uuid
-  orgAssessmentId    String    @map("org_assessment_id") @db.Uuid
-  employeeId         String    @map("employee_id") @db.Uuid
+  id                   String    @id @default(uuid()) @db.Uuid
+  organisationId       String    @map("organisation_id") @db.Uuid
+  orgAssessmentId      String    @map("org_assessment_id") @db.Uuid
+  // The approved version given (null: given before versions were kept).
+  orgAssessmentVersion Int?      @map("org_assessment_version")
+  employeeId           String    @map("employee_id") @db.Uuid
   // The employee's job role when it was given, and the version of its skills profile.
-  jobRoleId          String    @map("job_role_id") @db.Uuid
-  roleProfileVersion String    @map("role_profile_version")
+  jobRoleId            String    @map("job_role_id") @db.Uuid
+  roleProfileVersion   String    @map("role_profile_version")
   // development or promotion
-  type               String    @default("development")
-  title              String
+  type                 String    @default("development")
+  title                String
   // assigned, in_progress, submitted or reviewed (every rubric row scored)
-  status             String    @default("assigned")
-  dueAt              DateTime? @map("due_at")
+  status               String    @default("assigned")
+  dueAt                DateTime? @map("due_at")
   // The role's skills when it was given, and the assessor's scores:
   // [{ rowId, skillKey, name, requiredLevel, score, scoreSource, comment, scoredById, scoredAt }]
-  rubric             Json
+  rubric               Json
   // { [questionId]: { optionId, text, rating } }
-  responses          Json      @default("{}")
-  assignedById       String?   @map("assigned_by_id") @db.Uuid
-  startedAt          DateTime? @map("started_at")
-  submittedAt        DateTime? @map("submitted_at")
-  createdAt          DateTime  @default(now()) @map("created_at")
-  updatedAt          DateTime  @updatedAt @map("updated_at")
+  responses            Json      @default("{}")
+  // AI role-play transcripts the AI service sent (BE-062), as sent:
+  // { [questionId]: { roleplayId, transcript: [{ role, text, createdAt }], startedAt, endedAt, source, receivedAt } }
+  roleplays            Json      @default("{}")
+  assignedById         String?   @map("assigned_by_id") @db.Uuid
+  startedAt            DateTime? @map("started_at")
+  submittedAt          DateTime? @map("submitted_at")
+  createdAt            DateTime  @default(now()) @map("created_at")
+  updatedAt            DateTime  @updatedAt @map("updated_at")
 
   organisation  Organisation             @relation(fields: [organisationId], references: [id], onDelete: Restrict)
   orgAssessment OrgAssessment            @relation(fields: [orgAssessmentId], references: [id], onDelete: Restrict)
@@ -1422,4 +1650,76 @@ model TalentAssessmentReport {
 
   @@index([talentAssessmentId])
   @@map("talent_assessment_reports")
+}
+
+/// An email BCMS sent a candidate (the log HR sees). The body is not kept: links in it are personal.
+model CandidateEmail {
+  id             String   @id @default(uuid()) @db.Uuid
+  organisationId String   @map("organisation_id") @db.Uuid
+  applicationId  String?  @map("application_id") @db.Uuid
+  vacancyId      String?  @map("vacancy_id") @db.Uuid
+  cvBankEntryId  String?  @map("cv_bank_entry_id") @db.Uuid
+  to             String
+  subject        String
+  // application_received, assessment_invite, interview_invite, decision, hiring_decision, cv_bank_added or cv_bank_invite
+  kind           String
+  // sent, or failed when the mail server refused it
+  status         String
+  sentAt         DateTime @default(now()) @map("sent_at")
+
+  organisation Organisation @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  application  Application? @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  vacancy      Vacancy?     @relation(fields: [vacancyId], references: [id], onDelete: Cascade)
+  cvBankEntry  CvBankEntry? @relation(fields: [cvBankEntryId], references: [id], onDelete: Cascade)
+
+  @@index([applicationId, sentAt])
+  @@index([vacancyId, sentAt])
+  @@index([cvBankEntryId, sentAt])
+  @@map("candidate_emails")
+}
+
+/// An event for the AI service (BE-080), kept until it is delivered (see src/lib/aiEvents.js). Only
+/// recorded while AI_EVENTS_URL and AI_WEBHOOK_SECRET are set. Delivered ones are deleted after a week.
+model AiEvent {
+  // The event_id the AI service de-duplicates on.
+  id             String    @id @default(uuid()) @db.Uuid
+  organisationId String    @map("organisation_id") @db.Uuid
+  type           String
+  subjectType    String    @map("subject_type")
+  subjectId      String    @map("subject_id")
+  // Ids and states only: the AI service re-reads BCMS for the facts.
+  data           Json      @default("{}")
+  occurredAt     DateTime  @default(now()) @map("occurred_at")
+  attempts       Int       @default(0)
+  nextAttemptAt  DateTime  @default(now()) @map("next_attempt_at")
+  deliveredAt    DateTime? @map("delivered_at")
+  // Set when BCMS gives up (after MAX_ATTEMPTS, or a 4xx other than 408/429).
+  failedAt       DateTime? @map("failed_at")
+  lastError      String?   @map("last_error")
+
+  @@index([deliveredAt, failedAt, nextAttemptAt])
+  @@map("ai_events")
+}
+
+/// An event the AI service sent BCMS (BE-081): a finished coaching session (a practice signal, never a
+/// verified level), a recommendation ready, or a failed AI job. Kept once per event_id.
+model AiInboundEvent {
+  id             String   @id @default(uuid()) @db.Uuid
+  organisationId String   @map("organisation_id") @db.Uuid
+  eventId        String   @map("event_id")
+  // coaching.session.completed, ai.recommendation.available or ai.job.failed
+  type           String
+  subject        Json
+  data           Json
+  // The employee it is about, when it names one of the organisation's employees.
+  employeeId     String?  @map("employee_id") @db.Uuid
+  occurredAt     DateTime @map("occurred_at")
+  receivedAt     DateTime @default(now()) @map("received_at")
+
+  organisation Organisation @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  employee     Employee?    @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@unique([organisationId, eventId])
+  @@index([employeeId, type, occurredAt])
+  @@map("ai_inbound_events")
 }

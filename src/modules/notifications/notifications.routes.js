@@ -73,3 +73,16 @@ notificationRouter.post(
     res.json({ notification: present(notification) });
   },
 );
+
+// DELETE /notifications/:id -> 204  (dismiss one of your own; 404 for anyone else's)
+notificationRouter.delete(
+  '/:id',
+  validate({ params: z.object({ id: z.uuid({ error: 'Invalid id' }) }) }),
+  async (req, res) => {
+    const { count } = await prisma.notification.deleteMany({
+      where: { id: req.validated.params.id, userId: req.auth.userId },
+    });
+    if (!count) throw AppError.notFound('Notification not found');
+    res.status(204).end();
+  },
+);

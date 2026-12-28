@@ -267,7 +267,7 @@ describe('POST /api/v1/development-plans (BE-052)', () => {
     ]);
   });
 
-  it('lets a learning manager save a plan for anyone', async () => {
+  it('lets someone with learning.manage save a plan for anyone', async () => {
     saving();
     people({ caller: null });
     const res = await request(app)

@@ -20,6 +20,8 @@ vi.mock('../src/lib/prisma.js', () => {
       department: model(),
       jobRole: model(),
       jobRoleSkill: model(),
+      organisation: model(),
+      skill: model(),
       employee: model(),
       $transaction: vi.fn(),
       $executeRaw: vi.fn(),
@@ -593,5 +595,149 @@ describe('DELETE /api/v1/job-roles/:id', () => {
     const res = await request(app).delete(`/api/v1/job-roles/${ROLE}`).set(admin());
     expect(res.status).toBe(204);
     expect(prisma.jobRole.delete).toHaveBeenCalledWith({ where: { id: ROLE } });
+  });
+});
+
+describe('POST /api/v1/job-roles/bulk', () => {
+  const row = (overrides = {}) => ({
+    title: 'Data Analyst',
+    departmentId: IT,
+    overview: 'Turns business data into reports.',
+    ...overrides,
+  });
+  const created = (data, i) =>
+    dbRole({ id: `e0000000-0000-4000-8000-00000000010${i}`, title: data.title, status: data.status });
+
+  function setup({ existing = [], library = [], skillAddition = 'library_or_custom' } = {}) {
+    prisma.department.findMany.mockResolvedValue([{ id: IT }, { id: FIN }]);
+    prisma.jobRole.findMany.mockResolvedValue(existing);
+    prisma.skill.findMany.mockResolvedValue(library);
+    prisma.organisation.findUnique.mockResolvedValue({
+      profileVerification: 'approval_required',
+      skillAddition,
+    });
+    prisma.jobRole.create.mockImplementation((args) => args);
+    prisma.$transaction.mockImplementation(async (ops) => ops.map((op, i) => created(op.data, i)));
+  }
+
+  it('creates every role in one transaction: drafts with skills, not profiled without', async () => {
+    setup({ library: [{ name: 'Data Modelling', ref: 'DTAN', nameKey: 'data modelling' }] });
+    const res = await request(app)
+      .post('/api/v1/job-roles/bulk')
+      .set(admin())
+      .send({
+        roles: [
+          row({
+            skills: [
+              { name: 'data  modelling', category: 'technical', requiredLevel: 4 },
+              { name: 'Communication', category: 'behavioural' },
+            ],
+          }),
+          row({ title: 'Payroll Officer', departmentId: FIN }),
+        ],
+      });
+    expect(res.status).toBe(201);
+    expect(res.body.created).toBe(2);
+    expect(res.body.jobRoles.map((r) => [r.title, r.status])).toEqual([
+      ['Data Analyst', 'draft'],
+      ['Payroll Officer', 'not_profiled'],
+    ]);
+    expect(res.body.jobRoles[0].coverage).toEqual({ approved: 2, total: 2 });
+
+    const [first, second] = prisma.jobRole.create.mock.calls.map(([args]) => args.data);
+    expect(first).toMatchObject({ organisationId: ORG, departmentId: IT, status: 'DRAFT' });
+    expect(first.skills.create).toEqual([
+      expect.objectContaining({
+        name: 'Data Modelling',
+        skillRef: 'DTAN',
+        requiredLevel: 4,
+        isApproved: true,
+        sortOrder: 0,
+      }),
+      expect.objectContaining({ name: 'Communication', requiredLevel: null, sortOrder: 1 }),
+    ]);
+    expect(second).toMatchObject({ status: 'NOT_PROFILED', overview: 'Turns business data into reports.' });
+    expect(second.skills).toBeUndefined();
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it('creates nothing and lists every bad row', async () => {
+    setup({ existing: [{ departmentId: FIN, title: 'payroll officer' }] });
+    const res = await request(app)
+      .post('/api/v1/job-roles/bulk')
+      .set(admin())
+      .send({
+        roles: [
+          row(),
+          row({ title: 'Payroll  Officer', departmentId: FIN }),
+          row({ title: 'DATA ANALYST' }),
+          row({ title: 'Tester', departmentId: 'd0000000-0000-4000-8000-000000000099' }),
+          row({
+            title: 'Engineer',
+            skills: [
+              { name: 'Python', category: 'technical', requiredLevel: 3 },
+              { name: 'python', category: 'technical', requiredLevel: 4 },
+            ],
+          }),
+        ],
+      });
+    expect(res.status).toBe(422);
+    expect(res.body.error.code).toBe('ROLES_INVALID');
+    expect(res.body.error.message).toBe('4 of 5 rows have problems. Nothing was created.');
+    expect(res.body.error.details.rows).toEqual([
+      {
+        row: 2,
+        title: 'Payroll  Officer',
+        problems: ['This department already has a role named "Payroll  Officer"'],
+      },
+      { row: 3, title: 'DATA ANALYST', problems: ['"DATA ANALYST" is repeated (also row 1)'] },
+      { row: 4, title: 'Tester', problems: ['The department does not exist'] },
+      { row: 5, title: 'Engineer', problems: ['"python" is listed twice'] },
+    ]);
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('with the library-only rule, refuses skills not in the library', async () => {
+    setup({ skillAddition: 'library_only' });
+    const res = await request(app)
+      .post('/api/v1/job-roles/bulk')
+      .set(admin())
+      .send({ roles: [row({ skills: [{ name: 'Juggling', category: 'technical', requiredLevel: 2 }] })] });
+    expect(res.status).toBe(422);
+    expect(res.body.error.details.rows[0].problems).toEqual(['"Juggling" is not in the skills library']);
+  });
+
+  it('says to try again when a title is taken meanwhile', async () => {
+    setup();
+    prisma.$transaction.mockRejectedValue(Object.assign(new Error('unique'), { code: 'P2002' }));
+    const res = await request(app)
+      .post('/api/v1/job-roles/bulk')
+      .set(admin())
+      .send({ roles: [row()] });
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('JOB_ROLE_EXISTS');
+  });
+
+  it('validates the rows', async () => {
+    const empty = await request(app).post('/api/v1/job-roles/bulk').set(admin()).send({ roles: [] });
+    expect(empty.status).toBe(400);
+    const tooMany = await request(app)
+      .post('/api/v1/job-roles/bulk')
+      .set(admin())
+      .send({ roles: Array.from({ length: 501 }, (_, i) => row({ title: `Role ${i}` })) });
+    expect(tooMany.status).toBe(400);
+    const badLevel = await request(app)
+      .post('/api/v1/job-roles/bulk')
+      .set(admin())
+      .send({ roles: [row({ skills: [{ name: 'Python', category: 'technical', requiredLevel: 9 }] })] });
+    expect(badLevel.status).toBe(400);
+  });
+
+  it('needs structure.manage', async () => {
+    const res = await request(app)
+      .post('/api/v1/job-roles/bulk')
+      .set(as({ permissions: ['structure.view'] }))
+      .send({ roles: [row()] });
+    expect(res.status).toBe(403);
   });
 });

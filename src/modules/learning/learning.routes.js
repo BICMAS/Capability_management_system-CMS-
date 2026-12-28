@@ -33,7 +33,7 @@ export const learningRouter = base();
 learningRouter.get('/resources', validate({ query: listResourcesQuery }), async (req, res) => {
   res.json(await service.listResources(req.auth, req.validated.query));
 });
-// POST /learning/resources  { title, type, provider?, url?, description?, durationMinutes?, skillKeys?, level? } -> 201
+// POST /learning/resources  { title, type, provider?, url?, description?, durationMinutes?, skillKeys?, level?, scenarioId? } -> 201
 learningRouter.post('/resources', canManage, validate({ body: createResourceSchema }), async (req, res) => {
   res.status(201).json({ resource: await service.createResource(req.auth, req.body) });
 });

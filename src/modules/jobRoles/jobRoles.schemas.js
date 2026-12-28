@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { MIN_REQUIRED_LEVEL, MAX_REQUIRED_LEVEL, SKILL_CATEGORIES } from '../../lib/levels.js';
+
 export const idParams = z.object({ id: z.uuid({ error: 'Invalid id' }) });
 
 // Job role statuses as the API shows them (lowercase), mapped to the database values.
@@ -22,6 +24,40 @@ const jobDescriptionField = z
   .string()
   .trim()
   .max(MAX_JOB_DESCRIPTION, `Job description must be at most ${MAX_JOB_DESCRIPTION} characters`);
+
+export const MAX_BULK_ROLES = 500;
+export const MAX_BULK_SKILLS = 50;
+
+// A skill on an uploaded role. The level can be left out (behavioural skills in the upload
+// template have none); the profile can't be submitted until every skill has one.
+const bulkSkill = z.object({
+  name: z.string().trim().min(2, 'Skill name must be at least 2 characters').max(120),
+  category: z.enum(SKILL_CATEGORIES, { error: 'Category must be technical, behavioural or knowledge' }),
+  requiredLevel: z
+    .number({ error: 'Required level must be a number' })
+    .int()
+    .min(MIN_REQUIRED_LEVEL, `Required level must be ${MIN_REQUIRED_LEVEL} to ${MAX_REQUIRED_LEVEL}`)
+    .max(MAX_REQUIRED_LEVEL, `Required level must be ${MIN_REQUIRED_LEVEL} to ${MAX_REQUIRED_LEVEL}`)
+    .nullable()
+    .default(null),
+});
+
+export const bulkCreateJobRolesSchema = z.object({
+  roles: z
+    .array(
+      z.object({
+        title: titleField,
+        departmentId: departmentField,
+        overview: overviewField.default(''),
+        skills: z
+          .array(bulkSkill)
+          .max(MAX_BULK_SKILLS, `At most ${MAX_BULK_SKILLS} skills per role`)
+          .default([]),
+      }),
+    )
+    .min(1, 'Add at least one role')
+    .max(MAX_BULK_ROLES, `Upload at most ${MAX_BULK_ROLES} roles at a time`),
+});
 
 export const createJobRoleSchema = z.object({
   title: titleField,

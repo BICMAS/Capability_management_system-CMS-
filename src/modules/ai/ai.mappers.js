@@ -141,6 +141,9 @@ export function toRoleProfile(jobRole) {
  * indicators of their own yet, so each level of the organisation's level framework gives one
  * indicator for the skill. `id` is the skillKey, as in role profiles and capabilities.
  */
+/** The AI service's names for skills library statuses. */
+const SKILL_STATUS = { draft: 'draft', published: 'published', retired: 'archived' };
+
 export function toSkill(skillKey, skill, framework, frameworkUpdatedAt) {
   const updated = skill.updatedAt > frameworkUpdatedAt ? skill.updatedAt : frameworkUpdatedAt;
   return {
@@ -148,15 +151,151 @@ export function toSkill(skillKey, skill, framework, frameworkUpdatedAt) {
     name: skill.name,
     description: skill.description || null,
     category: toCategory(skill.category),
-    status: skill.isActive === false ? 'archived' : 'published',
+    status: SKILL_STATUS[skill.status] ?? (skill.isActive === false ? 'archived' : 'published'),
     // Changes when the skill or the level framework does.
     version: updated.toISOString(),
-    levels: framework.map((l) => ({
-      level: l.level,
-      label: l.label,
-      description: l.description || null,
-      indicators: [{ id: `${skillKey}#L${l.level}`, text: `${skill.name}: ${l.description || l.label}` }],
-    })),
+    // The skill's own wording for a level when it has one, else the level framework's.
+    levels: framework.map((l) => {
+      const own = (Array.isArray(skill.levels) ? skill.levels : []).find((x) => x.level === l.level);
+      const description = own?.description || l.description || null;
+      return {
+        level: l.level,
+        label: own?.label || l.label,
+        description,
+        indicators: own?.indicators?.length
+          ? own.indicators.map((text, i) => ({ id: `${skillKey}#L${l.level}.${i + 1}`, text }))
+          : [{ id: `${skillKey}#L${l.level}`, text: `${skill.name}: ${description || l.label}` }],
+      };
+    }),
     updated_at: updated.toISOString(),
+  };
+}
+
+/**
+ * BE-040, BE-041: a learning library resource as a catalogue item. A resource linked to an AI
+ * coaching scenario is of kind ai_coaching and carries its scenario_id (BE-082).
+ */
+export function toCatalogueItem(resource) {
+  return {
+    id: resource.id,
+    title: resource.title,
+    description: resource.description || null,
+    // course, article, video, book, workshop or mentoring; ai_coaching when it opens a scenario
+    kind: resource.scenarioId ? 'ai_coaching' : resource.type,
+    provider: resource.provider || null,
+    format: null, // not recorded
+    duration_minutes: resource.durationMinutes ?? null,
+    skill_ids: resource.skillKeys,
+    target_levels: resource.level ? [resource.level] : [],
+    tags: [],
+    status: resource.isActive ? 'active' : 'retired',
+    scenario_id: resource.scenarioId ?? null,
+    updated_at: resource.updatedAt.toISOString(),
+  };
+}
+
+const RECORD_STATUS = {
+  assigned: 'enrolled',
+  in_progress: 'in_progress',
+  completed: 'completed',
+  cancelled: 'withdrawn',
+};
+
+/** BE-042: training allocated to an employee, from the library or entered by hand. */
+export function toLearningRecord(training) {
+  const resource = training.resource ?? null;
+  return {
+    id: training.id,
+    record_type: resource ? (resource.type === 'workshop' ? 'workshop' : 'course') : 'external',
+    source: resource ? 'catalogue' : 'external',
+    catalogue_item_id: resource ? training.resourceId : null,
+    title: training.title,
+    provider: resource?.provider || null,
+    skill_ids: training.skillKey ? [training.skillKey] : (resource?.skillKeys ?? []),
+    status: RECORD_STATUS[training.status] ?? 'enrolled',
+    progress_pct: { assigned: 0, completed: 100 }[training.status] ?? null,
+    started_at: training.startedAt?.toISOString() ?? null,
+    completed_at: training.completedAt?.toISOString() ?? null,
+    expires_at: null,
+    due_date: training.dueDate ? training.dueDate.toISOString().slice(0, 10) : null,
+  };
+}
+
+/** BE-020: one level of the organisation's level framework. */
+export function toFrameworkLevel(level) {
+  return { level: level.level, label: level.label, description: level.description || null };
+}
+
+/** A level the AI service accepts (1-10); 0, "no capability yet", has no level there. */
+const levelOf = (n) => (Number.isInteger(n) && n >= 1 && n <= 10 ? n : null);
+
+/**
+ * BE-031: one skill in one assessment. `seesDecisions` is false for the employee before results
+ * are released, as in the app. final_level and completed_at are set once results are released.
+ */
+export function toAssessmentHistory(assessment, item, seesDecisions) {
+  const decided = seesDecisions ? levelOf(item.current?.level) : null;
+  return {
+    cycle_id: assessment.cycleId,
+    skill_id: item.skillKey,
+    skill_name: item.name,
+    self_rating: levelOf(item.selfLevel),
+    manager_rating: decided,
+    final_level: assessment.releasedAt ? decided : null,
+    completed_at: assessment.releasedAt?.toISOString() ?? null,
+  };
+}
+
+const day = (date) => date.toISOString().slice(0, 10);
+
+function goalStatus(goal, today) {
+  if (goal.status === 'completed') return 'achieved';
+  if (goal.dueDate && day(goal.dueDate) < today) return 'at_risk';
+  return goal.progress > 0 ? 'on_track' : 'not_started';
+}
+
+/**
+ * BE-032, from the employee's goals. BCMS keeps no performance ratings, so there are none to
+ * send or withhold; goal descriptions and progress notes (free text) are never sent.
+ */
+export function toPerformanceSummary(employeeId, goals, now) {
+  const today = day(now);
+  return {
+    employee_id: employeeId,
+    period: 'current',
+    visibility: 'summary',
+    goals: goals.map((goal) => ({ title: goal.title, status: goalStatus(goal, today), rating: null })),
+    overall_rating: null,
+    withheld_fields: [],
+    as_of: now.toISOString(),
+  };
+}
+
+const DECISION = { VERIFIED: 'verified', MORE_EVIDENCE: 'more_evidence', NOT_VERIFIED: 'not_verified' };
+
+const toFile = (file) => ({ id: file.id, name: file.fileName, mime: file.mimeType, size: file.sizeBytes });
+
+/**
+ * BE-070. A piece of evidence may back several skills and hold several files: skill_id and file are
+ * the first of each, skill_ids and files all of them. status is the reviewer's decision on the first
+ * skill; the employee sees only "more evidence" before results are released, as in the app.
+ */
+export function toEvidence(evidence, seesDecisions) {
+  const items = evidence.skills.map((s) => s.item);
+  const decision = items[0]?.current?.decision;
+  const shown = seesDecisions || decision === 'MORE_EVIDENCE' ? DECISION[decision] : undefined;
+  return {
+    id: evidence.id,
+    employee_id: evidence.assessment.employeeId,
+    assessment_id: evidence.assessmentId,
+    skill_id: items[0]?.skillKey ?? null,
+    skill_ids: items.map((i) => i.skillKey),
+    title: evidence.title,
+    kind: evidence.kind.toLowerCase(),
+    note: evidence.notes || null,
+    file: evidence.files[0] ? toFile(evidence.files[0]) : null,
+    files: evidence.files.map(toFile),
+    status: shown ?? 'awaiting_review',
+    submitted_at: evidence.createdAt.toISOString(),
   };
 }

@@ -3,6 +3,9 @@ import { AppError } from '../../utils/AppError.js';
 import { isUniqueViolation } from '../../utils/prismaErrors.js';
 import { skillKeyOf } from '../../lib/skillKey.js';
 import { frameworkOf, SKILL_CATEGORIES } from '../../lib/levels.js';
+import { duplicatePairs } from '../../lib/skillDuplicates.js';
+import { countryName } from '../../lib/countries.js';
+import { aiEvent } from '../../lib/aiEvents.js';
 
 // ---------------------------------------------------------------------------------------------
 // Skills library: /api/v1/skills
@@ -16,39 +19,73 @@ const skillSelect = {
   category: true,
   description: true,
   ref: true,
+  levels: true,
+  status: true,
   isActive: true,
   createdAt: true,
   updatedAt: true,
 };
 
-/** Adds the skillKey (the key capability records and profiles use) and how many profiles use it. */
+/**
+ * Adds the skillKey (the key capability records and profiles use), how many job role profiles use
+ * it, how many current employees hold one of those roles, and the range of levels those profiles
+ * require (null when none sets a level).
+ */
 async function present(organisationId, skills) {
-  const profileSkills = await prisma.jobRoleSkill.findMany({
-    where: { jobRole: { organisationId, isActive: true } },
-    select: { name: true, skillRef: true, jobRoleId: true },
-  });
-  const roles = new Map();
+  const [profileSkills, staffing] = await Promise.all([
+    prisma.jobRoleSkill.findMany({
+      where: { jobRole: { organisationId, isActive: true } },
+      select: { name: true, skillRef: true, jobRoleId: true, requiredLevel: true },
+    }),
+    prisma.employee.groupBy({
+      by: ['jobRoleId'],
+      where: { organisationId, removedAt: null, jobRoleId: { not: null } },
+      _count: { _all: true },
+    }),
+  ]);
+  const employeesIn = new Map(staffing.map((g) => [g.jobRoleId, g._count._all]));
+  // skillKey -> the profile skills (role and required level) that use it
+  const uses = new Map();
   for (const s of profileSkills) {
     for (const key of new Set([skillKeyOf(s), skillKeyOf({ name: s.name })])) {
-      if (!roles.has(key)) roles.set(key, new Set());
-      roles.get(key).add(s.jobRoleId);
+      if (!uses.has(key)) uses.set(key, []);
+      uses.get(key).push(s);
     }
   }
   return skills.map((s) => {
     const skillKey = skillKeyOf({ skillRef: s.ref, name: s.name });
-    const used = new Set([
-      ...(roles.get(skillKey) ?? []),
-      ...(roles.get(skillKeyOf({ name: s.name })) ?? []),
+    const matches = new Set([
+      ...(uses.get(skillKey) ?? []),
+      ...(uses.get(skillKeyOf({ name: s.name })) ?? []),
     ]);
-    return { ...s, skillKey, jobRoleCount: used.size };
+    const roles = new Set([...matches].map((m) => m.jobRoleId));
+    const required = [...matches].map((m) => m.requiredLevel).filter((l) => l !== null && l !== undefined);
+    return {
+      ...s,
+      levels: s.levels ?? [],
+      skillKey,
+      jobRoleCount: roles.size,
+      employeeCount: [...roles].reduce((n, id) => n + (employeesIn.get(id) ?? 0), 0),
+      requiredLevels: required.length ? { min: Math.min(...required), max: Math.max(...required) } : null,
+    };
   });
 }
 
-export async function listSkills(organisationId, { search, category, includeInactive }) {
+/**
+ * Keeps isActive in step with status: only a published skill is active. A change sending only
+ * isActive (older clients) means published when true and draft when false.
+ */
+function withStatus(data) {
+  if (data.status) return { ...data, isActive: data.status === 'published' };
+  if (data.isActive !== undefined) return { ...data, status: data.isActive ? 'published' : 'draft' };
+  return data;
+}
+
+export async function listSkills(organisationId, { search, category, includeInactive, status }) {
   const skills = await prisma.skill.findMany({
     where: {
       organisationId,
-      ...(!includeInactive && { isActive: true }),
+      ...(status ? { status } : !includeInactive && { isActive: true }),
       ...(category && { category }),
       ...(search && { name: { contains: search, mode: 'insensitive' } }),
     },
@@ -56,6 +93,22 @@ export async function listSkills(organisationId, { search, category, includeInac
     orderBy: { name: 'asc' },
   });
   return { skills: await present(organisationId, skills), categories: SKILL_CATEGORIES };
+}
+
+/** Draft and published skills that may be the same skill under two names (retired ones are left out). */
+export async function listDuplicates(organisationId) {
+  const skills = await prisma.skill.findMany({
+    where: { organisationId, status: { not: 'retired' } },
+    select: { id: true, name: true, ref: true, status: true },
+    orderBy: { name: 'asc' },
+  });
+  return {
+    pairs: duplicatePairs(skills).map(({ skills: [a, b], reason, score }) => ({
+      skills: [a, b].map(({ id, name, status }) => ({ id, name, status })),
+      reason,
+      score,
+    })),
+  };
 }
 
 async function findSkill(organisationId, id) {
@@ -68,15 +121,27 @@ export async function getSkill(organisationId, id) {
   return (await present(organisationId, [await findSkill(organisationId, id)]))[0];
 }
 
+/** Tells the AI service (BE-080): published when a skill becomes published, updated otherwise. */
+const skillEvent = (organisationId, skill, statusBefore = null) =>
+  aiEvent(
+    organisationId,
+    skill.status === 'published' && statusBefore !== 'published'
+      ? 'framework.skill.published'
+      : 'framework.skill.updated',
+    { type: 'skill', id: skill.id },
+    { status: skill.status },
+  );
+
 const nameTaken = (name) =>
   new AppError(409, 'SKILL_EXISTS', `The library already has a skill called "${name}"`);
 
 export async function createSkill(organisationId, data) {
   try {
     const skill = await prisma.skill.create({
-      data: { ...data, organisationId, nameKey: nameKeyOf(data.name) },
-      select: { id: true },
+      data: { ...withStatus(data), organisationId, nameKey: nameKeyOf(data.name) },
+      select: { id: true, status: true },
     });
+    await skillEvent(organisationId, skill);
     return getSkill(organisationId, skill.id);
   } catch (err) {
     if (isUniqueViolation(err)) throw nameTaken(data.name);
@@ -85,17 +150,19 @@ export async function createSkill(organisationId, data) {
 }
 
 export async function updateSkill(organisationId, id, data) {
-  await findSkill(organisationId, id);
+  const before = await findSkill(organisationId, id);
+  let skill;
   try {
-    await prisma.skill.update({
+    skill = await prisma.skill.update({
       where: { id },
-      data: { ...data, ...(data.name && { nameKey: nameKeyOf(data.name) }) },
-      select: { id: true },
+      data: { ...withStatus(data), ...(data.name && { nameKey: nameKeyOf(data.name) }) },
+      select: { id: true, status: true },
     });
   } catch (err) {
     if (isUniqueViolation(err)) throw nameTaken(data.name);
     throw err;
   }
+  await skillEvent(organisationId, skill, before.status);
   return getSkill(organisationId, id);
 }
 
@@ -125,6 +192,7 @@ export async function updateFramework(organisationId, { levels }) {
     where: { id: organisationId },
     data: { levelFramework: [...merged.values()].sort((a, b) => a.level - b.level) },
   });
+  await aiEvent(organisationId, 'framework.skill.updated', { type: 'framework', id: organisationId });
   return getFramework(organisationId);
 }
 
@@ -144,6 +212,8 @@ const settingsSelect = {
   accentColour: true,
   profileVerification: true,
   skillAddition: true,
+  industry: true,
+  country: true,
   updatedAt: true,
 };
 
@@ -162,6 +232,9 @@ function presentSettings(org) {
     accentColour: org.accentColour,
     profileVerification: org.profileVerification,
     skillAddition: org.skillAddition,
+    industry: org.industry,
+    country: org.country,
+    countryName: countryName(org.country),
   };
 }
 

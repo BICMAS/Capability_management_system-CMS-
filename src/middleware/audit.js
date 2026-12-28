@@ -10,6 +10,7 @@ const SIGN_IN_PATHS = new Set([
   '/api/v1/auth/forgot-password',
   '/api/v1/auth/reset-password',
   '/api/v1/auth/set-password',
+  '/api/ai/v1/oauth/token', // tokens for the AI service (BE-002, BE-003)
 ]);
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 

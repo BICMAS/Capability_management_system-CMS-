@@ -223,6 +223,48 @@ const MFA_RESEND_SECONDS = 30;
 const codeHash = (challengeId, code) => createHash('sha256').update(`${challengeId}:${code}`).digest('hex');
 const newCode = () => String(randomInt(0, 1_000_000)).padStart(6, '0');
 
+// Backup codes: 12 characters from 32 with no look-alikes (60 random bits), so a fast hash is safe
+// to store. Shown as XXXX-XXXX-XXXX; spaces, dashes and case don't matter when typed.
+const BACKUP_CODE_COUNT = 10;
+const BACKUP_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const backupHash = (userId, code) => createHash('sha256').update(`backup:${userId}:${code}`).digest('hex');
+const newBackupCode = () =>
+  Array.from({ length: 12 }, () => BACKUP_ALPHABET[randomInt(0, BACKUP_ALPHABET.length)]).join('');
+
+/** How many of the user's backup codes are left (the codes themselves are never shown again). */
+export async function backupCodeStatus(userId) {
+  const codes = await prisma.mfaBackupCode.findMany({
+    where: { userId },
+    select: { usedAt: true, createdAt: true },
+  });
+  return {
+    total: codes.length,
+    remaining: codes.filter((c) => !c.usedAt).length,
+    createdAt: codes[0]?.createdAt ?? null,
+  };
+}
+
+/** Makes 10 new single-use codes, replacing any old ones. Needs the current password. */
+export async function createBackupCodes(userId, { password }) {
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { passwordHash: true } });
+  if (!user?.passwordHash) {
+    throw new AppError(409, 'NO_PASSWORD', 'Backup codes are for signing in with a password; set one first');
+  }
+  if (!(await verifyPassword(password, user.passwordHash))) {
+    throw new AppError(400, 'INVALID_PASSWORD', 'That password is not right');
+  }
+  const codes = Array.from({ length: BACKUP_CODE_COUNT }, newBackupCode);
+  const createdAt = new Date();
+  await prisma.$transaction([
+    prisma.mfaBackupCode.deleteMany({ where: { userId } }),
+    prisma.mfaBackupCode.createMany({
+      data: codes.map((code) => ({ userId, codeHash: backupHash(userId, code), createdAt })),
+    }),
+  ]);
+  logger.info({ userId }, 'Backup codes created');
+  return { codes: codes.map((c) => c.match(/.{4}/g).join('-')), createdAt };
+}
+
 /** "ada@acme.com" -> "a**@acme.com" */
 export function maskEmail(email) {
   const [local, domain] = email.split('@');
@@ -279,7 +321,8 @@ async function openChallenge(mfaToken) {
   return challenge;
 }
 
-export async function verifyMfa({ mfaToken, code }) {
+/** The emailed code, or one unused backup code (which is then used up). */
+export async function verifyMfa({ mfaToken, code, backupCode }) {
   const challenge = await openChallenge(mfaToken);
   // Count the attempt first, so parallel guesses cannot exceed the limit.
   const counted = await prisma.mfaChallenge.updateMany({
@@ -289,9 +332,20 @@ export async function verifyMfa({ mfaToken, code }) {
   if (counted.count === 0) {
     throw new AppError(429, 'TOO_MANY_ATTEMPTS', 'Too many wrong codes. Sign in again.');
   }
-  if (codeHash(challenge.id, code) !== challenge.codeHash) {
-    const left = MFA_MAX_ATTEMPTS - challenge.attempts - 1;
-    throw new AppError(400, 'INVALID_CODE', 'That code is not right', { attemptsLeft: Math.max(left, 0) });
+  const left = Math.max(MFA_MAX_ATTEMPTS - challenge.attempts - 1, 0);
+  if (backupCode) {
+    const used = await prisma.mfaBackupCode.updateMany({
+      where: { userId: challenge.userId, codeHash: backupHash(challenge.userId, backupCode), usedAt: null },
+      data: { usedAt: new Date() },
+    });
+    if (used.count === 0) {
+      throw new AppError(400, 'INVALID_CODE', 'That backup code is not right, or it has been used', {
+        attemptsLeft: left,
+      });
+    }
+    logger.info({ userId: challenge.userId }, 'Signed in with a backup code');
+  } else if (codeHash(challenge.id, code) !== challenge.codeHash) {
+    throw new AppError(400, 'INVALID_CODE', 'That code is not right', { attemptsLeft: left });
   }
   const claimed = await prisma.mfaChallenge.updateMany({
     where: { id: challenge.id, usedAt: null },

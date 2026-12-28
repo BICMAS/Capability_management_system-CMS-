@@ -3,6 +3,7 @@ import { AppError } from '../../utils/AppError.js';
 import { skillKeyOf } from '../../lib/skillKey.js';
 import { getJobRole } from './jobRoles.service.js';
 import { rulesOf, nameKeyOf } from '../settings/settings.service.js';
+import { aiEvent } from '../../lib/aiEvents.js';
 
 /**
  * Skills profile review:
@@ -167,6 +168,7 @@ export async function submitProfile(organisationId, id, userId = null) {
       });
       await snapshot(tx, id, userId, 'Published on submission');
     });
+    await published(organisationId, id);
     return getJobRole(organisationId, id);
   }
   await prisma.jobRole.update({
@@ -176,6 +178,10 @@ export async function submitProfile(organisationId, id, userId = null) {
   });
   return getJobRole(organisationId, id);
 }
+
+/** Tells the AI service a role's skills profile was published (BE-080). */
+const published = (organisationId, id) =>
+  aiEvent(organisationId, 'role.profile.published', { type: 'role', id }, { role_id: id });
 
 async function decide(organisationId, id, userId, data) {
   const role = await findRole(organisationId, id);
@@ -196,6 +202,7 @@ async function decide(organisationId, id, userId, data) {
   });
   if (done.count === 0)
     throw new AppError(409, 'NOT_AWAITING_REVIEW', 'The profile was decided by someone else');
+  if (data.status === 'PUBLISHED') await published(organisationId, id);
   return getJobRole(organisationId, id);
 }
 

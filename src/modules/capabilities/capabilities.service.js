@@ -7,6 +7,7 @@ import { prisma } from '../../lib/prisma.js';
 import { AGREED_PROFILE_STATUSES } from '../../lib/profileStatus.js';
 import { skillKeyOf } from '../../lib/skillKey.js';
 import { AppError } from '../../utils/AppError.js';
+import { aiEvent } from '../../lib/aiEvents.js';
 
 // Average gap (levels) from which a team skill gap is "critical" or "moderate".
 export const GAP_PRIORITY = Object.freeze({ critical: 2, moderate: 1 });
@@ -210,4 +211,15 @@ export async function recordLevels({ organisationId, employee, entries, kind, ve
       });
     }),
   );
+  if (kind !== 'self') {
+    await aiEvent(
+      organisationId,
+      'capability.verified',
+      { type: 'employee', id: employee.id },
+      {
+        employee_id: employee.id,
+        skill_ids: entries.map((e) => e.skillKey),
+      },
+    );
+  }
 }

@@ -1,4 +1,5 @@
 import * as jobRoleService from './jobRoles.service.js';
+import { bulkCreateJobRoles } from './bulkUpload.service.js';
 import { documentToText } from '../../lib/documentText.js';
 import { AppError } from '../../utils/AppError.js';
 
@@ -15,6 +16,12 @@ export async function createJobRole(req, res) {
   const jobRole = await jobRoleService.createJobRole(req.auth.organisationId, req.body);
   req.log.info({ jobRoleId: jobRole.id, organisationId: req.auth.organisationId }, 'Job role created');
   res.status(201).json({ jobRole });
+}
+
+export async function bulkCreate(req, res) {
+  const jobRoles = await bulkCreateJobRoles(req.auth.organisationId, req.body.roles);
+  req.log.info({ organisationId: req.auth.organisationId, created: jobRoles.length }, 'Job roles uploaded');
+  res.status(201).json({ jobRoles, created: jobRoles.length });
 }
 
 export async function updateJobRole(req, res) {

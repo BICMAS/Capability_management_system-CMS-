@@ -2,7 +2,18 @@ import { prisma } from '../../lib/prisma.js';
 import { env } from '../../config/env.js';
 import { logger } from '../../lib/logger.js';
 import { AppError } from '../../utils/AppError.js';
-import { need, has, newToken, hashOf, emailCandidate, firstNameOf, day, today } from './common.js';
+import {
+  need,
+  has,
+  newToken,
+  hashOf,
+  emailCandidate,
+  emailsWhere,
+  firstNameOf,
+  day,
+  today,
+  actorName,
+} from './common.js';
 import { publicUrlOf } from './vacancies.service.js';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -29,17 +40,36 @@ const select = {
   lastInvitedAt: true,
   createdAt: true,
   updatedAt: true,
+  fitChecks: {
+    select: {
+      result: true,
+      roleTitle: true,
+      analysedAt: true,
+      analysedById: true,
+      analysedByName: true,
+      vacancy: { select: { id: true, title: true } },
+    },
+    orderBy: { analysedAt: 'desc' },
+  },
 };
 
-const present = (e) => ({
+const present = ({ fitChecks, ...e }) => ({
   ...e,
+  // How well the CV fits each vacancy it was checked against, newest first.
+  fitChecks: (fitChecks ?? []).map((f) => ({
+    vacancy: f.vacancy,
+    result: f.result,
+    roleTitle: f.roleTitle,
+    analysedAt: f.analysedAt,
+    analysedBy: { id: f.analysedById, name: f.analysedByName },
+  })),
   hasCv: Boolean(e.cvFileName),
   daysLeft: Math.max(Math.ceil((e.consentUntil - Date.now()) / DAY), 0),
 });
 
 const withdrawLink = (token) => `${env.APP_URL}/candidate/cv-bank/withdraw?token=${token}`;
 
-function keptOnFileEmail(entry, orgName, token) {
+function keptOnFileEmail(organisationId, entry, orgName, token) {
   emailCandidate(
     entry.email,
     {
@@ -53,6 +83,7 @@ function keptOnFileEmail(entry, orgName, token) {
       button: { label: 'Remove my details', link: withdrawLink(token) },
     },
     'cv_bank_added',
+    { organisationId, cvBankEntryId: entry.id },
   );
 }
 
@@ -86,7 +117,7 @@ export async function keep(
     select,
   });
   const org = await prisma.organisation.findUnique({ where: { id: organisationId }, select: { name: true } });
-  keptOnFileEmail(entry, org.name, token);
+  keptOnFileEmail(organisationId, entry, org.name, token);
   return entry;
 }
 
@@ -133,6 +164,36 @@ async function find(auth, id) {
 
 export async function get(auth, id) {
   return present(await find(auth, id));
+}
+
+/** Keeps the latest fit check of the candidate's CV against one of the organisation's vacancies. */
+export async function saveFitCheck(auth, id, vacancyId, { result, roleTitle }) {
+  need(auth, 'recruitment.manage');
+  await find(auth, id);
+  const vacancy = await prisma.vacancy.findFirst({
+    where: { id: vacancyId, organisationId: auth.organisationId },
+    select: { id: true },
+  });
+  if (!vacancy) throw AppError.notFound('Vacancy not found');
+  const analysed = {
+    result,
+    roleTitle,
+    analysedById: auth.userId,
+    analysedByName: await actorName(auth.userId),
+    analysedAt: new Date(),
+  };
+  await prisma.cvBankFitCheck.upsert({
+    where: { cvBankEntryId_vacancyId: { cvBankEntryId: id, vacancyId } },
+    create: { cvBankEntryId: id, vacancyId, ...analysed },
+    update: analysed,
+  });
+  return get(auth, id);
+}
+
+/** The emails sent to the person while on file (kept on file, invitations), newest first. */
+export async function emails(auth, id) {
+  await find(auth, id);
+  return emailsWhere({ cvBankEntryId: id });
 }
 
 export async function cv(auth, id) {
@@ -216,6 +277,7 @@ export async function invite(auth, id, { vacancyId, message }) {
       button: { label: 'View the role and apply', link: publicUrlOf(v.organisation.slug, v.id) },
     },
     'cv_bank_invite',
+    { organisationId: auth.organisationId, cvBankEntryId: id, vacancyId },
   );
   return present(
     await prisma.cvBankEntry.update({ where: { id }, data: { lastInvitedAt: new Date() }, select }),

@@ -11,6 +11,8 @@ vi.mock('../src/lib/prisma.js', () => {
     createMany: vi.fn(),
     update: vi.fn(),
     updateMany: vi.fn(),
+    deleteMany: vi.fn(),
+    groupBy: vi.fn(),
   });
   return {
     prisma: {
@@ -88,6 +90,54 @@ describe('skills library', () => {
   });
 });
 
+describe('skills library usage', () => {
+  const R1 = 'r1';
+  const R2 = 'r2';
+  const skill = (o) => ({
+    id: o.id,
+    name: o.name,
+    category: 'technical',
+    description: '',
+    ref: o.ref ?? null,
+    isActive: true,
+  });
+
+  it('counts the employees in the roles that use each skill, and the levels they require', async () => {
+    const headers = as();
+    prisma.skill.findMany.mockResolvedValue([
+      skill({ id: 's1', name: 'Negotiation' }),
+      skill({ id: 's2', name: 'Forecasting', ref: 'FCST' }),
+      skill({ id: 's3', name: 'Welding' }),
+    ]);
+    prisma.jobRoleSkill.findMany.mockResolvedValue([
+      { name: 'Negotiation', skillRef: null, jobRoleId: R1, requiredLevel: 3 },
+      { name: 'negotiation', skillRef: null, jobRoleId: R2, requiredLevel: 5 },
+      // the same role listing it twice counts its employees once
+      { name: 'Negotiation', skillRef: null, jobRoleId: R2, requiredLevel: null },
+      { name: 'Demand forecasting', skillRef: 'FCST', jobRoleId: R1, requiredLevel: null },
+    ]);
+    prisma.employee.groupBy.mockResolvedValue([
+      { jobRoleId: R1, _count: { _all: 4 } },
+      { jobRoleId: R2, _count: { _all: 2 } },
+    ]);
+    const res = await request(app).get('/api/v1/skills').set(headers);
+    expect(res.status).toBe(200);
+    const by = Object.fromEntries(res.body.skills.map((s) => [s.name, s]));
+    expect(by.Negotiation).toMatchObject({
+      jobRoleCount: 2,
+      employeeCount: 6,
+      requiredLevels: { min: 3, max: 5 },
+    });
+    expect(by.Forecasting).toMatchObject({ jobRoleCount: 1, employeeCount: 4, requiredLevels: null });
+    expect(by.Welding).toMatchObject({ jobRoleCount: 0, employeeCount: 0, requiredLevels: null });
+    expect(prisma.employee.groupBy.mock.calls[0][0].where).toEqual({
+      organisationId: ORG,
+      removedAt: null,
+      jobRoleId: { not: null },
+    });
+  });
+});
+
 describe('goals', () => {
   it('needs an employee record', async () => {
     const headers = as();
@@ -127,6 +177,26 @@ describe('notifications', () => {
     const res = await request(app).get('/api/v1/notifications?unread=true').set(headers);
     expect(res.body).toEqual({ notifications: [], unreadCount: 3, nextBefore: null });
     expect(prisma.notification.findMany.mock.calls[0][0].where).toEqual({ userId: USER, readAt: null });
+  });
+
+  it('dismisses one of your own', async () => {
+    const headers = as();
+    const id = '99999999-9999-4999-8999-999999999999';
+    prisma.notification.deleteMany.mockResolvedValue({ count: 1 });
+    const res = await request(app).delete(`/api/v1/notifications/${id}`).set(headers);
+    expect(res.status).toBe(204);
+    expect(prisma.notification.deleteMany.mock.calls[0][0].where).toEqual({ id, userId: USER });
+  });
+
+  it("says not found for someone else's or a missing one", async () => {
+    const headers = as();
+    prisma.notification.deleteMany.mockResolvedValue({ count: 0 });
+    const res = await request(app)
+      .delete('/api/v1/notifications/99999999-9999-4999-8999-999999999999')
+      .set(headers);
+    expect(res.status).toBe(404);
+    const bad = await request(app).delete('/api/v1/notifications/not-an-id').set(headers);
+    expect(bad.status).toBe(400);
   });
 });
 
