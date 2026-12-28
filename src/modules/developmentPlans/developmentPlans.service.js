@@ -2,6 +2,7 @@ import { prisma } from '../../lib/prisma.js';
 import { notify } from '../../lib/notify.js';
 import { AppError } from '../../utils/AppError.js';
 import { skillNamed } from '../growth/growth.service.js';
+import { aiEvent } from '../../lib/aiEvents.js';
 
 /**
  * Development plans accepted from AI drafts (the AI service's BE-050 … BE-053).
@@ -295,6 +296,17 @@ export async function createPlan(auth, body) {
       link: `/growth/${employee.id}`,
     });
   }
+  // The AI service confirms the draft it proposed (source.draft_id) was committed as this plan.
+  await aiEvent(
+    auth.organisationId,
+    'development_plan.created',
+    { type: 'development_plan', id: planId },
+    {
+      plan_id: planId,
+      employee_id: employee.id,
+      source: body.source ?? { type: 'manual' },
+    },
+  );
   return toPlan(await loadPlan(auth.organisationId, planId));
 }
 
@@ -441,6 +453,15 @@ export async function adjustPlan(auth, id, body) {
       },
     });
   });
+  await aiEvent(
+    auth.organisationId,
+    'development_plan.updated',
+    { type: 'development_plan', id: plan.id },
+    {
+      plan_id: plan.id,
+      employee_id: plan.employeeId,
+    },
+  );
   return toPlan(await loadPlan(auth.organisationId, plan.id));
 }
 

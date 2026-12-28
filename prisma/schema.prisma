@@ -1675,3 +1675,26 @@ model CandidateEmail {
   @@index([cvBankEntryId, sentAt])
   @@map("candidate_emails")
 }
+
+/// An event for the AI service (BE-080), kept until it is delivered (see src/lib/aiEvents.js). Only
+/// recorded while AI_EVENTS_URL and AI_WEBHOOK_SECRET are set. Delivered ones are deleted after a week.
+model AiEvent {
+  // The event_id the AI service de-duplicates on.
+  id             String    @id @default(uuid()) @db.Uuid
+  organisationId String    @map("organisation_id") @db.Uuid
+  type           String
+  subjectType    String    @map("subject_type")
+  subjectId      String    @map("subject_id")
+  // Ids and states only: the AI service re-reads BCMS for the facts.
+  data           Json      @default("{}")
+  occurredAt     DateTime  @default(now()) @map("occurred_at")
+  attempts       Int       @default(0)
+  nextAttemptAt  DateTime  @default(now()) @map("next_attempt_at")
+  deliveredAt    DateTime? @map("delivered_at")
+  // Set when BCMS gives up (after MAX_ATTEMPTS, or a 4xx other than 408/429).
+  failedAt       DateTime? @map("failed_at")
+  lastError      String?   @map("last_error")
+
+  @@index([deliveredAt, failedAt, nextAttemptAt])
+  @@map("ai_events")
+}

@@ -3,6 +3,7 @@ import { AppError } from '../../utils/AppError.js';
 import { isUniqueViolation } from '../../utils/prismaErrors.js';
 import { MAPPING_VALUES } from './employees.schemas.js';
 import { inDepartment } from '../../lib/departments.js';
+import { aiEvent } from '../../lib/aiEvents.js';
 
 const MAPPING_KEYS = Object.fromEntries(Object.entries(MAPPING_VALUES).map(([k, v]) => [v, k]));
 
@@ -284,6 +285,18 @@ export async function updateEmployee(organisationId, id, data, { checkOnly = fal
       },
       select: employeeSelect,
     });
+    if ('jobRoleId' in place && place.jobRoleId !== (current.jobRole?.id ?? null)) {
+      await aiEvent(
+        organisationId,
+        'employee.role.changed',
+        { type: 'employee', id },
+        {
+          employee_id: id,
+          role_id: place.jobRoleId,
+          previous_role_id: current.jobRole?.id ?? null,
+        },
+      );
+    }
     return toPublicEmployee(employee);
   } catch (err) {
     throw conflictFrom(err, {
@@ -309,6 +322,8 @@ export async function removeEmployee(organisationId, id, data, { checkOnly = fal
     data: { removedAt: new Date(), removalReason: data.reason, lastWorkingDay: toDate(data.lastWorkingDay) },
     select: employeeSelect,
   });
+  // BCMS keeps the record; the AI service erases what it holds about them (coaching, drafts...).
+  await aiEvent(organisationId, 'employee.deleted', { type: 'employee', id }, { employee_id: id });
   return toPublicEmployee(employee);
 }
 

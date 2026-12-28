@@ -5,6 +5,7 @@ import { skillKeyOf } from '../../lib/skillKey.js';
 import { frameworkOf, SKILL_CATEGORIES } from '../../lib/levels.js';
 import { duplicatePairs } from '../../lib/skillDuplicates.js';
 import { countryName } from '../../lib/countries.js';
+import { aiEvent } from '../../lib/aiEvents.js';
 
 // ---------------------------------------------------------------------------------------------
 // Skills library: /api/v1/skills
@@ -120,6 +121,17 @@ export async function getSkill(organisationId, id) {
   return (await present(organisationId, [await findSkill(organisationId, id)]))[0];
 }
 
+/** Tells the AI service (BE-080): published when a skill becomes published, updated otherwise. */
+const skillEvent = (organisationId, skill, statusBefore = null) =>
+  aiEvent(
+    organisationId,
+    skill.status === 'published' && statusBefore !== 'published'
+      ? 'framework.skill.published'
+      : 'framework.skill.updated',
+    { type: 'skill', id: skill.id },
+    { status: skill.status },
+  );
+
 const nameTaken = (name) =>
   new AppError(409, 'SKILL_EXISTS', `The library already has a skill called "${name}"`);
 
@@ -127,8 +139,9 @@ export async function createSkill(organisationId, data) {
   try {
     const skill = await prisma.skill.create({
       data: { ...withStatus(data), organisationId, nameKey: nameKeyOf(data.name) },
-      select: { id: true },
+      select: { id: true, status: true },
     });
+    await skillEvent(organisationId, skill);
     return getSkill(organisationId, skill.id);
   } catch (err) {
     if (isUniqueViolation(err)) throw nameTaken(data.name);
@@ -137,17 +150,19 @@ export async function createSkill(organisationId, data) {
 }
 
 export async function updateSkill(organisationId, id, data) {
-  await findSkill(organisationId, id);
+  const before = await findSkill(organisationId, id);
+  let skill;
   try {
-    await prisma.skill.update({
+    skill = await prisma.skill.update({
       where: { id },
       data: { ...withStatus(data), ...(data.name && { nameKey: nameKeyOf(data.name) }) },
-      select: { id: true },
+      select: { id: true, status: true },
     });
   } catch (err) {
     if (isUniqueViolation(err)) throw nameTaken(data.name);
     throw err;
   }
+  await skillEvent(organisationId, skill, before.status);
   return getSkill(organisationId, id);
 }
 
@@ -177,6 +192,7 @@ export async function updateFramework(organisationId, { levels }) {
     where: { id: organisationId },
     data: { levelFramework: [...merged.values()].sort((a, b) => a.level - b.level) },
   });
+  await aiEvent(organisationId, 'framework.skill.updated', { type: 'framework', id: organisationId });
   return getFramework(organisationId);
 }
 

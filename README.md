@@ -402,6 +402,24 @@ The AI service reads data back from `/api/ai/v1` (`src/modules/ai`), also with t
 
 `role_id` narrows both to a job role; `vacancy_id` narrows recruitment to one vacancy. A section the caller may not see is `null`. An average, rate or `below_required` over fewer than `min_group_size` (3) people is `null`, so a small group cannot be read back to one person. It needs the Talent Assessment feature.
 
+**Events for the AI service (BE-080).** With `AI_EVENTS_URL` (the AI service's `POST /v1/events`) and `AI_WEBHOOK_SECRET` (its `WEBHOOK_SECRET`) set, BCMS tells the AI service when something it caches or acts on changes. Each event is `{ event_id, type, tenant_id, occurred_at, subject: { type, id }, data }`, with ids and states only (the AI service re-reads BCMS for the facts), sent as JSON with `X-CFP-Timestamp` (Unix seconds) and `X-CFP-Signature: sha256=<hex HMAC-SHA256 of timestamp + "." + body>`. Events are kept in `ai_events` and sent every few seconds, at least once (the AI service ignores repeats of an `event_id`), retrying 5xx, 408, 429 and network errors with back-off from 30 seconds to 6 hours, up to 20 tries; any other answer stops the retries (`failed_at`, `last_error`). Delivered events are deleted after a week. Recording an event never fails the change that caused it.
+
+| Event                                                  | When                                                                                          |
+| ------------------------------------------------------ | --------------------------------------------------------------------------------------------- |
+| `framework.skill.published`, `framework.skill.updated` | A library skill is published, or changed; the level framework changes                         |
+| `role.profile.published`                               | A job role's skills profile is published (approved, or on submission)                         |
+| `learning.catalogue.updated`                           | A learning resource is added or changed                                                       |
+| `talent.library.updated`                               | A library assessment is approved, retired, or its revision discarded                          |
+| `employee.role.changed`                                | An employee's job role changes                                                                |
+| `capability.verified`                                  | A reviewer or manager verifies skill levels                                                   |
+| `assessment.cycle.completed`                           | A cycle's results are released (one per employee)                                             |
+| `evidence.submitted`                                   | Evidence is added to a capability assessment                                                  |
+| `learning.record.completed`                            | Training is marked completed                                                                  |
+| `talent.assessment.submitted`                          | An employee submits a talent assessment                                                       |
+| `development_plan.created`, `development_plan.updated` | A plan is created (with its `source`, so the AI service can confirm its draft) or adjusted    |
+| `tenant.entitlements.changed`                          | A platform admin changes an organisation's features or deactivates it                         |
+| `employee.deleted`                                     | An employee is removed: BCMS keeps the record, the AI service erases what it holds about them |
+
 **AI coaching scenarios (BE-082).** A learning resource may be linked to one of the AI service's coaching scenarios: `scenarioId` (up to 200 characters, `null` to unlink) on `POST` and `PATCH /api/v1/learning/resources`, shown on the resource. In the AI catalogue (`/api/ai/v1/learning/catalogue`) such a resource has `kind: "ai_coaching"` and its `scenario_id`.
 
 **AI role-plays in assessments (BE-082, BE-006, BE-060, BE-062).** An organisation assessment question may be an AI role-play: `responseType: "AI_ROLEPLAY"` with the AI service's `scenarioId` and a marking guide (`rubric`, 10+ characters), and no options, on `POST` and `PATCH /api/v1/org-assessments/:id/questions`. It is not in the response types of `GET /assessment-templates/options` (the app has no screen for it yet) and master templates do not take it. The person talks with the scenario in the AI service, which sends the transcript to BCMS; the transcript, as text, is the answer, marked 0-5 by a person like a written answer.

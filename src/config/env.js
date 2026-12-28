@@ -40,6 +40,10 @@ const envSchema = z
     // The audience the AI service checks on tokens it is given directly: candidate role-play tokens
     // (BE-006) carry it as well as AI_API_AUDIENCE. Unset: AI_API_AUDIENCE only.
     AI_SERVICE_AUDIENCE: z.string().min(1).optional(),
+    // Where BCMS sends events to the AI service (BE-080): its POST /v1/events URL, and the shared
+    // secret each delivery is signed with (the AI service's WEBHOOK_SECRET). Unset: no events.
+    AI_EVENTS_URL: z.url().optional(),
+    AI_WEBHOOK_SECRET: z.string().min(32, 'AI_WEBHOOK_SECRET must be at least 32 characters').optional(),
     // Who makes the video avatar: heygen (HeyGen LiveAvatar) or simli. Unset = heygen.
     AVATAR_PROVIDER: z.enum(['heygen', 'simli']).default('heygen'),
     // Simli. Without the key and a face, POST /avatar/sessions returns 503. With both _FEMALE and
@@ -74,6 +78,10 @@ const envSchema = z
   .refine((e) => Boolean(e.AI_CLIENT_ID) === Boolean(e.AI_CLIENT_SECRET), {
     path: ['AI_CLIENT_SECRET'],
     message: 'Set AI_CLIENT_ID and AI_CLIENT_SECRET together',
+  })
+  .refine((e) => Boolean(e.AI_EVENTS_URL) === Boolean(e.AI_WEBHOOK_SECRET), {
+    path: ['AI_WEBHOOK_SECRET'],
+    message: 'Set AI_EVENTS_URL and AI_WEBHOOK_SECRET together',
   })
   .refine((e) => e.NODE_ENV !== 'production' || e.SMTP_URL, {
     path: ['SMTP_URL'],

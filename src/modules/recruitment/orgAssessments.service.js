@@ -15,6 +15,7 @@ import { questionCode } from '../assessmentTemplates/questions.service.js';
 import { checkSavedQuestion } from '../assessmentTemplates/questions.schemas.js';
 import { has, need, actorName, claim } from './common.js';
 import { usable, saveVersion, pinBeforeRevising } from './assessmentVersions.js';
+import { aiEvent } from '../../lib/aiEvents.js';
 
 const labelOf = (list, value) =>
   value === AI_ROLEPLAY ? 'AI role-play' : (list.find((o) => o.value === value)?.label ?? value);
@@ -615,6 +616,7 @@ export async function decide(auth, id, approve, note) {
       data: { version: a.version + 1, approvedPassMark: a.passMark },
       select: { id: true },
     });
+    await libraryChanged(auth, a.id);
   }
   if (a.submittedById) {
     await notify(auth.organisationId, [a.submittedById], {
@@ -626,12 +628,17 @@ export async function decide(auth, id, approve, note) {
   return get(auth, a.id);
 }
 
+/** Tells the AI service the library it indexes (BE-064) changed: approved, retired or restored. */
+const libraryChanged = (auth, id) =>
+  aiEvent(auth.organisationId, 'talent.library.updated', { type: 'assessment', id }, { assessment_id: id });
+
 /** Approved assessments, including one being revised: nobody can be given it after this. */
 export async function retire(auth, id) {
   need(auth, 'recruitment.manage');
   const a = await find(auth, id);
   if (!usable(a)) throw new AppError(409, 'NOT_APPROVED', 'Only approved assessments can be retired');
   await claim('orgAssessment', a.id, [a.status], { status: 'retired' }, 'Already retired');
+  await libraryChanged(auth, a.id);
   return get(auth, a.id);
 }
 
@@ -733,6 +740,7 @@ export async function discardRevision(auth, id) {
     );
     if (options.length) await tx.orgAssessmentOption.createMany({ data: options });
   });
+  await libraryChanged(auth, a.id);
   return get(auth, a.id);
 }
 
