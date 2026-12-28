@@ -1,5 +1,9 @@
 import * as aiService from './ai.service.js';
 
+export async function entitlements(req, res) {
+  res.json(await aiService.getEntitlements(req.auth, req.validated.params.id));
+}
+
 export async function me(req, res) {
   res.json(await aiService.getMe(req.auth));
 }

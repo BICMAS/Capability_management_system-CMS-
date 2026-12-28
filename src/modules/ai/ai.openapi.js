@@ -45,6 +45,13 @@ const Me = object({
   roles: z.array(str).describe("The caller's access role names"),
 });
 
+const Entitlements = object({
+  ai_coaching: z.boolean().describe('The AI Coaching feature'),
+  ai_dev_plans: z.boolean().describe('The L&D Library feature, which includes development plans'),
+  ai_talent_assessment: z.boolean().describe('The Talent Assessment feature'),
+  ai_monthly_token_budget: z.null().describe('BCMS keeps no AI token budget'),
+});
+
 const Employee = object({
   id: str,
   user_id: maybe(str),
@@ -382,6 +389,15 @@ export const AI_OPERATIONS = [
   },
   { id: 'BE-004', path: '/me', summary: 'The caller', answer: ['Me', Me] },
   {
+    id: 'BE-005',
+    path: '/tenants/{id}/entitlements',
+    params: idParams,
+    summary:
+      "The AI features in the organisation's plan (only for the caller's own organisation; 403 TENANT_MISMATCH otherwise)",
+    serviceScope: 'ai.reference.read',
+    answer: ['Entitlements', Entitlements],
+  },
+  {
     id: 'BE-010',
     path: '/employees/{id}',
     params: idParams,
@@ -453,6 +469,7 @@ export const AI_OPERATIONS = [
     path: '/skills',
     query: skillsQuery,
     summary: 'The skills library',
+    serviceScope: 'ai.reference.read',
     answer: ['SkillPage', page(Skill)],
   },
   {
@@ -502,7 +519,14 @@ export const AI_OPERATIONS = [
     summary: "An employee's training",
     answer: ['LearningRecordPage', page(LearningRecord)],
   },
-  { id: 'BE-025', path: '/roles', query: rolesQuery, summary: 'Job roles', answer: ['RolePage', page(Role)] },
+  {
+    id: 'BE-025',
+    path: '/roles',
+    query: rolesQuery,
+    summary: 'Job roles',
+    serviceScope: 'ai.reference.read',
+    answer: ['RolePage', page(Role)],
+  },
   { id: 'BE-024', path: '/roles/{id}', params: idParams, summary: 'A job role', answer: ['Role', Role] },
   {
     id: 'BE-023',
@@ -611,6 +635,8 @@ function operation(op) {
     ...(op.public ? { security: [] } : {}),
     ...(op.feature ? { 'x-bcms-feature': op.feature } : {}),
     ...(op.permission ? { 'x-bcms-permission': op.permission } : {}),
+    // A service token (BE-003) may call it, with this scope and X-Tenant-ID.
+    ...(op.serviceScope ? { 'x-bcms-service-scope': op.serviceScope } : {}),
     parameters: parameters(op),
     ...(op.body
       ? {

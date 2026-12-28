@@ -91,6 +91,27 @@ describe('GET /api/ai/v1/openapi.json (BE-090)', () => {
     );
   });
 
+  it('marks exactly the routes a service token may call, with their scope', async () => {
+    const { SERVICE_ROUTES } = await import('../src/modules/ai/ai.routes.js');
+    const { body } = await request(app).get('/api/ai/v1/openapi.json');
+    const marked = Object.entries(body.paths).flatMap(([path, item]) =>
+      Object.entries(item)
+        .filter(([, op]) => op['x-bcms-service-scope'])
+        .map(([method, op]) => [
+          method.toUpperCase(),
+          path.replace(/\{[^}]+\}/g, 'x'),
+          op['x-bcms-service-scope'],
+        ]),
+    );
+    expect(marked).toHaveLength(SERVICE_ROUTES.length);
+    for (const [method, path, scope] of marked) {
+      expect(
+        SERVICE_ROUTES.some((r) => r.method === method && r.path.test(path) && r.scope === scope),
+        path,
+      ).toBe(true);
+    }
+  });
+
   it('finds the schema for an answer by its URL', () => {
     const id = 'c0000000-0000-4000-8000-000000000001';
     const page = (url) =>

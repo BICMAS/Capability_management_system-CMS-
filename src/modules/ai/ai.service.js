@@ -43,6 +43,28 @@ async function callerEmployee(auth) {
   });
 }
 
+/**
+ * BE-005: which AI features the organisation's plan includes. BCMS keeps no AI token budget, so
+ * ai_monthly_token_budget is null. Only for the caller's own organisation.
+ */
+export async function getEntitlements(auth, tenantId) {
+  if (tenantId !== auth.organisationId) {
+    throw new AppError(403, 'TENANT_MISMATCH', 'Entitlements can only be read for your own organisation');
+  }
+  const organisation = await prisma.organisation.findUnique({
+    where: { id: tenantId },
+    select: { features: true },
+  });
+  const has = (feature) => Boolean(organisation?.features?.includes(feature));
+  return {
+    ai_coaching: has('ai_coaching'),
+    // AI development plans are part of the L&D Library feature, as plans are.
+    ai_dev_plans: has('ld_library'),
+    ai_talent_assessment: has('talent_assessment'),
+    ai_monthly_token_budget: null,
+  };
+}
+
 export async function getMe(auth) {
   const [user, employee] = await Promise.all([
     prisma.user.findUnique({ where: { id: auth.userId }, select: { role: { select: { name: true } } } }),
