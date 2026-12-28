@@ -26,6 +26,7 @@ import { aiJwks } from '../../lib/aiTokens.js';
 import { aiTokenAuth, token as oauthToken } from './oauth.js';
 import { candidateAssessmentForAi, candidateSession, submitRoleplay } from './roleplay.js';
 import { getInsights } from './insights.js';
+import { inboundEvent, receive as receiveEvent } from './inboundEvents.js';
 import { roleplaySubmission } from '../../lib/roleplay.js';
 
 /**
@@ -86,6 +87,7 @@ export const SERVICE_ROUTES = [
   { method: 'GET', path: /^\/roles$/, scope: 'ai.reference.read' }, // BE-025
   { method: 'GET', path: /^\/tenants\/[^/]+\/entitlements$/, scope: 'ai.reference.read' }, // BE-005
   { method: 'GET', path: /^\/talent\/library$/, scope: 'ai.reference.read' }, // BE-064
+  { method: 'POST', path: /^\/integrations\/ai\/events$/, scope: 'ai.events.write' }, // BE-081
 ];
 
 /** The only routes a candidate token may call: its own attempt (the id is checked in roleplay.js). */
@@ -119,6 +121,21 @@ aiRouter.use((req, res, next) => {
   }
   return next();
 });
+
+// BE-081  POST /api/ai/v1/integrations/ai/events  (a service token with ai.events.write)
+//   { event_id, type, tenant_id, occurred_at, subject, data } -> 202 { accepted, duplicate }
+aiRouter.post(
+  '/integrations/ai/events',
+  (req, _res, next) =>
+    next(
+      req.auth.service
+        ? undefined
+        : new AppError(403, 'SERVICE_TOKEN_REQUIRED', "Only the AI service's service token can send events"),
+    ),
+  validate({ body: inboundEvent }),
+  async (req, res) =>
+    res.status(202).json(await receiveEvent(req.auth, req.validated.body, req.get('Idempotency-Key'))),
+);
 
 // BE-004  GET /api/ai/v1/me
 aiRouter.get('/me', controller.me);

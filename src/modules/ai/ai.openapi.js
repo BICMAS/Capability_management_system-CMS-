@@ -416,6 +416,22 @@ const Insights = object({
   ),
 });
 
+const InboundEvent = z.object({
+  event_id: str.describe('Also sent as Idempotency-Key; repeats are answered 202 and not kept twice'),
+  type: z.enum(['coaching.session.completed', 'ai.recommendation.available', 'ai.job.failed']),
+  tenant_id: str.describe("The service token's organisation"),
+  occurred_at: time,
+  subject: z.record(z.string(), z.string()),
+  data: z
+    .record(z.string(), z.unknown())
+    .describe(
+      'coaching.session.completed: { employee_id, session_id, scenario_id, skill_ids, practice_score 0-100, ' +
+        'duration_s, completed_at }, for an employee of the organisation',
+    ),
+});
+
+const EventAccepted = object({ accepted: z.literal(true), duplicate: z.boolean() });
+
 const CandidateSession = object({
   access_token: str,
   token_type: z.literal('Bearer'),
@@ -478,6 +494,21 @@ export const AI_OPERATIONS = [
     answer: ['Token', TokenAnswer],
   },
   { id: 'BE-004', path: '/me', summary: 'The caller', answer: ['Me', Me] },
+  {
+    id: 'BE-081',
+    method: 'post',
+    path: '/integrations/ai/events',
+    summary:
+      'Events from the AI service (a finished coaching session, a recommendation ready, a failed job), kept ' +
+      'once per event_id. Only a service token with ai.events.write.',
+    serviceScope: 'ai.events.write',
+    body: InboundEvent,
+    status: 202,
+    errors: {
+      422: 'A coaching session for someone who is not an employee of the organisation (UNKNOWN_EMPLOYEE)',
+    },
+    answer: ['EventAccepted', EventAccepted],
+  },
   {
     id: 'BE-006',
     method: 'post',
