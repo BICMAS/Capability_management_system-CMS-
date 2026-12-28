@@ -24,6 +24,14 @@ const envSchema = z
     // Only used when a call has no user token; the AI service expects the signed-in user's token.
     AI_SERVICE_KEY: z.string().optional(),
     AI_TIMEOUT_MS: z.coerce.number().int().positive().default(120000),
+    // Tokens BCMS issues for the AI service (BE-001 … BE-006), signed with an EC P-256 key pair
+    // separate from JWT_SECRET: people's sign-in does not use it. PEM, with "\n" for line breaks
+    // allowed. Unset: the JWKS is empty and the token endpoints answer 503.
+    AI_SIGNING_KEY: z.string().optional(),
+    // The key used before the current one: its public half stays in the JWKS while tokens it
+    // signed are still in use. It never signs.
+    AI_SIGNING_KEY_PREVIOUS: z.string().optional(),
+    AI_TOKEN_ISSUER: z.string().min(1).default('bcms'),
     // Who makes the video avatar: heygen (HeyGen LiveAvatar) or simli. Unset = heygen.
     AVATAR_PROVIDER: z.enum(['heygen', 'simli']).default('heygen'),
     // Simli. Without the key and a face, POST /avatar/sessions returns 503. With both _FEMALE and

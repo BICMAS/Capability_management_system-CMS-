@@ -384,6 +384,8 @@ The AI service reads data back from `/api/ai/v1` (`src/modules/ai`), also with t
 
 **API description (BE-090).** `GET /api/ai/v1/openapi.json` describes every `/api/ai/v1` route as OpenAPI 3.1, with no sign-in needed (cached for 5 minutes). Each operation names its BE-xxx id, path and query parameters, the feature or permission it needs (`x-bcms-feature`, `x-bcms-permission`), its error answers (`{ error: { code, message, details? } }`) and the schema of its answer. The document is built from Zod schemas in `src/modules/ai/ai.openapi.js`, and every `/api/ai/v1` answer in BCMS's own tests is checked against them (`tests/aiAnswers.setup.js`), so a test fails if an answer gains, loses or changes a field the document does not show. When you change an AI answer, change its schema there too. The AI service checks the document against its own types with `python -m cfp_ai.integrations.backend.openapi_check openapi.json`.
 
+**Signing keys (BE-001).** Tokens BCMS issues for the AI service (exchanged user tokens, service tokens and candidate tokens) are signed with their own EC P-256 key, `AI_SIGNING_KEY` (ES256), not with `JWT_SECRET`; people's sign-in tokens do not change. `GET /api/ai/v1/.well-known/jwks.json` publishes the public half, with no sign-in needed (cached for 10 minutes): `{ keys: [{ kty: "EC", crv: "P-256", x, y, kid, use: "sig", alg: "ES256" }] }`, where `kid` is the key's RFC 7638 thumbprint and each token names it in its header. Tokens carry `iss` = `AI_TOKEN_ISSUER` (default `bcms`). Until `AI_SIGNING_KEY` is set, the list is empty and the endpoints that issue these tokens answer `503 AI_TOKENS_UNAVAILABLE`. A key that is not an EC P-256 private key stops BCMS at startup. To replace the key, move the old one to `AI_SIGNING_KEY_PREVIOUS`: its public half stays published and tokens it signed are still accepted until they expire, but only the new key signs.
+
 **Framework, skills, roles, history, goals and evidence (BE-020, 021, 025, 026, 031, 032, 070, 071).** Lists answer `{ items, next_cursor }`; the paged ones take `limit` (up to 200, default 100) and `cursor` and are ordered by id.
 
 - `GET /framework/levels` (BE-020): the organisation's level framework, `{ level, label, description }` for levels 1–7, its own wording where set, otherwise SFIA's. Anyone may read it.
@@ -653,6 +655,7 @@ Set these variables on the API service (Railway > service > Variables):
 | `APP_URL`        | The web app's public URL (invite links point here)                                                                                     |
 | `MAIL_FROM`      | Optional; defaults to `BICMAS <no-reply@bicmasinstitute.com>`                                                                          |
 | `JWT_EXPIRES_IN` | Optional; defaults to `1h`                                                                                                             |
+| `AI_SIGNING_KEY` | Optional; the EC P-256 key for tokens issued to the AI service (see "Signing keys (BE-001)"). Generate it locally, paste it only here  |
 
 Railway only allows outbound SMTP on its Pro plan; on lower plans connections to SMTP ports time out and every email fails (`"inviteSent": false`). After setting `SMTP_URL`, run `npm run mail:test -- you@example.com` in the Railway service shell (or `railway run npm run mail:test -- you@example.com`) to confirm delivery.
 

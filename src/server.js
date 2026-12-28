@@ -1,10 +1,12 @@
 import { createApp } from './app.js';
 import { env } from './config/env.js';
+import { checkAiSigningKeys } from './lib/aiTokens.js';
 import { logger } from './lib/logger.js';
 import { prisma } from './lib/prisma.js';
 import { stopUsageMeter } from './lib/usageMeter.js';
 import { startCvBankPurge, stopCvBankPurge } from './modules/recruitment/cvBank.service.js';
 
+checkAiSigningKeys(); // a mistyped AI_SIGNING_KEY stops BCMS here, not on first use
 const app = createApp();
 
 const server = app.listen(env.PORT, () => {
