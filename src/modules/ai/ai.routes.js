@@ -10,6 +10,7 @@ import { AppError } from '../../utils/AppError.js';
 import {
   catalogueQuery,
   idParams,
+  insightsQuery,
   inviteParams,
   libraryQuery,
   orgUnitsQuery,
@@ -24,6 +25,7 @@ import { aiOpenApi } from './ai.openapi.js';
 import { aiJwks } from '../../lib/aiTokens.js';
 import { aiTokenAuth, token as oauthToken } from './oauth.js';
 import { candidateAssessmentForAi, candidateSession, submitRoleplay } from './roleplay.js';
+import { getInsights } from './insights.js';
 import { roleplaySubmission } from '../../lib/roleplay.js';
 
 /**
@@ -245,6 +247,14 @@ aiRouter.get(
   (req, _res, next) => next(req.auth.service || canViewLibrary(req.auth) ? undefined : AppError.forbidden()),
   validate({ query: libraryQuery }),
   controller.library,
+);
+
+// BE-066  GET /api/ai/v1/talent/insights?from=&to=&vacancy_id=&role_id=  -> summary figures (see insights.js)
+aiRouter.get(
+  '/talent/insights',
+  requireFeature(TALENT_ASSESSMENT),
+  validate({ query: insightsQuery }),
+  async (req, res) => res.json(await getInsights(req.auth, req.validated.query)),
 );
 
 // Talent assessments, read with an assessor's token (assessments.view or .manage), or a candidate's
