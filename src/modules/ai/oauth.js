@@ -7,6 +7,7 @@ import { verifyAccessToken } from '../../lib/jwt.js';
 import { prisma } from '../../lib/prisma.js';
 import { authFor } from '../../middleware/auth.js';
 import { AppError } from '../../utils/AppError.js';
+import { candidateAuth } from './roleplay.js';
 
 /**
  * POST /api/ai/v1/oauth/token: tokens for the AI service, signed with AI_SIGNING_KEY (BE-001).
@@ -171,7 +172,8 @@ export async function token(req, res) {
 
 /**
  * Who a /api/ai/v1 request is from, for a token BCMS issued with AI_SIGNING_KEY: the user, for an
- * exchanged token (BE-002), or the organisation, for a service token (BE-003). Throws 401 otherwise.
+ * exchanged token (BE-002), the organisation, for a service token (BE-003), or a candidate's attempt,
+ * for a candidate token (BE-006). Throws 401 otherwise.
  */
 export async function aiTokenAuth(token, req) {
   let payload;
@@ -220,5 +222,6 @@ export async function aiTokenAuth(token, req) {
       features: organisation.features ?? [],
     };
   }
+  if (payload.token_use === 'candidate') return candidateAuth(payload);
   throw AppError.unauthorized('This token cannot be used here');
 }

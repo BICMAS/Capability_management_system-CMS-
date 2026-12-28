@@ -1262,6 +1262,8 @@ model OrgAssessmentQuestion {
   competency     String
   difficulty     String
   rubric         String    @default("")
+  // For AI_ROLEPLAY questions: the AI service's role-play scenario (BE-082).
+  scenarioId     String?   @map("scenario_id")
   // Where the question came from, for review and audit (null: written by a person here):
   // { kind: "ai", model, promptVersion, generatedAt, draftId, source } or { kind: "template", source }
   origin         Json?
@@ -1448,8 +1450,12 @@ model CandidateAssessment {
   expiresAt         DateTime  @map("expires_at")
   startedAt         DateTime? @map("started_at")
   submittedAt       DateTime? @map("submitted_at")
-  // { [questionId]: optionId }, or the answer's text for a written question
+  // { [questionId]: optionId }, or the answer's text for a written question (a role-play's
+  // transcript as text)
   answers           Json      @default("{}")
+  // AI role-play transcripts the AI service sent (BE-062), as sent:
+  // { [questionId]: { roleplayId, transcript: [{ role, text, createdAt }], startedAt, endedAt, source, receivedAt } }
+  roleplays         Json      @default("{}")
   // A person's marks for written answers: { [questionId]: { score 0-5, comment, scoredById, scoredByName, scoredAt } }
   writtenScores     Json      @default("{}") @map("written_scores")
   // Extra minutes HR gave on top of the assessment's time: [{ minutes, reason, byId, byName, at }]
@@ -1609,6 +1615,9 @@ model TalentAssessment {
   rubric               Json
   // { [questionId]: { optionId, text, rating } }
   responses            Json      @default("{}")
+  // AI role-play transcripts the AI service sent (BE-062), as sent:
+  // { [questionId]: { roleplayId, transcript: [{ role, text, createdAt }], startedAt, endedAt, source, receivedAt } }
+  roleplays            Json      @default("{}")
   assignedById         String?   @map("assigned_by_id") @db.Uuid
   startedAt            DateTime? @map("started_at")
   submittedAt          DateTime? @map("submitted_at")

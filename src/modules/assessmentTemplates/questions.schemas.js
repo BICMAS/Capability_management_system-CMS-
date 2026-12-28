@@ -1,6 +1,12 @@
 import { z } from 'zod';
 
-import { RESPONSE_TYPES, DIFFICULTY_LEVELS, WRITTEN, values } from '../../lib/assessmentOptions.js';
+import {
+  RESPONSE_TYPES,
+  DIFFICULTY_LEVELS,
+  AI_ROLEPLAY,
+  markedByPerson,
+  values,
+} from '../../lib/assessmentOptions.js';
 import { AppError } from '../../utils/AppError.js';
 
 export const MIN_OPTIONS = 2;
@@ -8,6 +14,7 @@ export const MAX_OPTIONS = 10;
 const MIN_RUBRIC = 10;
 const WRITTEN_RUBRIC_MESSAGE =
   'Add a marking guide (at least 10 characters): written answers are marked against it';
+const SCENARIO_MESSAGE = "Give the AI service's role-play scenario (scenarioId)";
 
 export const questionParams = z.object({
   id: z.uuid({ error: 'Invalid id' }),
@@ -74,12 +81,15 @@ const fields = {
 
 /** The options and rubric each response type needs. Checks only what was sent. */
 const optionsFitType = (v, ctx) => {
-  if (v.responseType === WRITTEN) {
+  if (markedByPerson(v.responseType)) {
     if (v.options?.length) {
       ctx.addIssue({
         code: 'custom',
         path: ['options'],
-        message: 'Written questions have no answer options',
+        message:
+          v.responseType === AI_ROLEPLAY
+            ? 'Role-play questions have no answer options'
+            : 'Written questions have no answer options',
       });
     }
     if (v.rubric !== undefined && v.rubric.length < MIN_RUBRIC) {
@@ -98,31 +108,54 @@ const optionsFitType = (v, ctx) => {
   }
 };
 
-export const createQuestionSchema = z
-  .object({ ...fields, rubric: fields.rubric.default(''), options: optionsField.default([]) })
-  .superRefine(optionsFitType)
-  .superRefine((v, ctx) => {
-    if (v.responseType !== WRITTEN && v.options.length === 0) {
-      ctx.addIssue({ code: 'custom', path: ['options'], message: 'Add the answer options' });
-    }
-  });
+// Organisation assessments also take AI role-plays (BE-082), which name the AI service's scenario.
+const orgFields = {
+  ...fields,
+  responseType: z.enum([...values(RESPONSE_TYPES), AI_ROLEPLAY], { error: 'Choose a response type' }),
+  scenarioId: z.string().trim().min(1, SCENARIO_MESSAGE).max(200).nullable(),
+};
 
-export const updateQuestionSchema = z
-  .object(Object.fromEntries(Object.entries(fields).map(([k, f]) => [k, f.optional()])))
-  .refine((v) => Object.values(v).some((x) => x !== undefined), 'Provide at least one field to update')
-  .superRefine((v, ctx) => {
-    // Without the type, options sent must still be a valid set; the service checks the rest.
-    if (v.responseType === undefined && v.options?.length) checkOptions(v.options, ctx);
-    else optionsFitType(v, ctx);
-  });
+const createSchema = (f) =>
+  z
+    .object({
+      ...f,
+      rubric: f.rubric.default(''),
+      options: optionsField.default([]),
+      ...(f.scenarioId && { scenarioId: f.scenarioId.default(null) }),
+    })
+    .superRefine(optionsFitType)
+    .superRefine((v, ctx) => {
+      if (!markedByPerson(v.responseType) && v.options.length === 0) {
+        ctx.addIssue({ code: 'custom', path: ['options'], message: 'Add the answer options' });
+      }
+      if (f.scenarioId && v.responseType === AI_ROLEPLAY && !v.scenarioId) {
+        ctx.addIssue({ code: 'custom', path: ['scenarioId'], message: SCENARIO_MESSAGE });
+      }
+    });
+
+const updateSchema = (f) =>
+  z
+    .object(Object.fromEntries(Object.entries(f).map(([k, x]) => [k, x.optional()])))
+    .refine((v) => Object.values(v).some((x) => x !== undefined), 'Provide at least one field to update')
+    .superRefine((v, ctx) => {
+      // Without the type, options sent must still be a valid set; the service checks the rest.
+      if (v.responseType === undefined && v.options?.length) checkOptions(v.options, ctx);
+      else optionsFitType(v, ctx);
+    });
+
+export const createQuestionSchema = createSchema(fields);
+export const updateQuestionSchema = updateSchema(fields);
+export const createOrgQuestionSchema = createSchema(orgFields);
+export const updateOrgQuestionSchema = updateSchema(orgFields);
 
 /**
  * Checks a question as it will be saved (current values with the changes applied), for the rules the
  * request alone cannot show: a written question needs a marking guide; others need their options.
  */
-export function checkSavedQuestion({ responseType, rubric, optionCount }) {
-  if (responseType === WRITTEN) {
+export function checkSavedQuestion({ responseType, rubric, optionCount, scenarioId }) {
+  if (markedByPerson(responseType)) {
     if ((rubric ?? '').trim().length < MIN_RUBRIC) throw AppError.badRequest(WRITTEN_RUBRIC_MESSAGE);
+    if (responseType === AI_ROLEPLAY && !scenarioId) throw AppError.badRequest(SCENARIO_MESSAGE);
     return;
   }
   if (optionCount < MIN_OPTIONS) throw AppError.badRequest('Add the answer options');

@@ -4,7 +4,7 @@ import { env } from '../../config/env.js';
 import { AppError } from '../../utils/AppError.js';
 import { has, need, actorName, newToken, emailCandidate, emailsWhere, firstNameOf } from './common.js';
 import { canViewAll, STAGES } from './vacancies.service.js';
-import { WRITTEN, WRITTEN_MAX_SCORE } from '../../lib/assessmentOptions.js';
+import { WRITTEN, AI_ROLEPLAY, WRITTEN_MAX_SCORE, markedByPerson } from '../../lib/assessmentOptions.js';
 import { usable, versionToGive, snapshots, passMarkOf } from './assessmentVersions.js';
 import { eventsOf, logEvent, presentEvents } from './assessmentEvents.js';
 import { interviewEventsOf, presentInterviewEvents } from './interviewEvents.js';
@@ -202,7 +202,7 @@ async function asTakenByAttempt(attempts) {
   const liveIds = [...new Set(done.filter((c) => !c.assessmentVersion).map((c) => c.assessmentId))];
   const live = liveIds.length
     ? await prisma.orgAssessmentQuestion.findMany({
-        where: { assessmentId: { in: liveIds }, responseType: WRITTEN },
+        where: { assessmentId: { in: liveIds }, responseType: { in: [WRITTEN, AI_ROLEPLAY] } },
         select: { id: true, assessmentId: true, title: true, text: true, rubric: true },
         orderBy: [{ position: 'asc' }, { createdAt: 'asc' }],
       })
@@ -214,7 +214,7 @@ async function asTakenByAttempt(attempts) {
         c.id,
         snapshot
           ? {
-              written: snapshot.questions.filter((q) => q.responseType === WRITTEN),
+              written: snapshot.questions.filter((q) => markedByPerson(q.responseType)),
               passMark: snapshot.passMark,
             }
           : {

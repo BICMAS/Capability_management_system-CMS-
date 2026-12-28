@@ -220,6 +220,7 @@ describe('assessment versions', () => {
         competency: 'Planning',
         difficulty: 'BASIC',
         rubric: '',
+        scenarioId: null,
         origin: { kind: 'template', source: 'Core Q01' },
       },
     ]);

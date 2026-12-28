@@ -1,6 +1,8 @@
 import { z } from 'zod';
 
 export const idParams = z.object({ id: z.uuid({ error: 'Invalid id' }) });
+// A candidate's assessment link token (BE-006).
+export const inviteParams = z.object({ invite_token: z.string().min(20).max(200) });
 
 export const profileQuery = z.object({ version: z.string().max(64).optional() });
 

@@ -10,6 +10,7 @@ import { AppError } from '../../utils/AppError.js';
 import {
   catalogueQuery,
   idParams,
+  inviteParams,
   libraryQuery,
   orgUnitsQuery,
   profileQuery,
@@ -22,6 +23,8 @@ import * as controller from './ai.controller.js';
 import { aiOpenApi } from './ai.openapi.js';
 import { aiJwks } from '../../lib/aiTokens.js';
 import { aiTokenAuth, token as oauthToken } from './oauth.js';
+import { candidateAssessmentForAi, candidateSession, submitRoleplay } from './roleplay.js';
+import { roleplaySubmission } from '../../lib/roleplay.js';
 
 /**
  * Read-only data for the AI service, mounted at /api/ai/v1 (not under /api/v1, where /roles already
@@ -46,9 +49,21 @@ aiRouter.get('/.well-known/jwks.json', (_req, res) => {
 // BE-002, BE-003  POST /api/ai/v1/oauth/token  (the AI service's client id and secret; see oauth.js)
 aiRouter.post('/oauth/token', express.urlencoded({ extended: false, limit: '20kb' }), oauthToken);
 
+// BE-006  POST /api/ai/v1/talent/invites/:invite_token/session  (no sign-in: the candidate's assessment
+// link token, while the attempt is running -> a token for the AI service; see roleplay.js)
+aiRouter.post(
+  '/talent/invites/:invite_token/session',
+  validate({ params: inviteParams }),
+  async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json(await candidateSession(req.validated.params.invite_token));
+  },
+);
+
 /**
- * A person's BCMS token, as everywhere else, or a token BCMS issued to the AI service (ES256, see
- * oauth.js): exchanged for a user (BE-002) or a service token for one organisation (BE-003).
+ * A person's BCMS token, as everywhere else, or a token BCMS issued for the AI service (ES256, see
+ * oauth.js): exchanged for a user (BE-002), a service token for one organisation (BE-003), or a
+ * candidate's token for one assessment attempt (BE-006).
  */
 async function authenticateAi(req, res, next) {
   const [scheme, token] = (req.headers.authorization ?? '').split(' ');
@@ -71,6 +86,12 @@ export const SERVICE_ROUTES = [
   { method: 'GET', path: /^\/talent\/library$/, scope: 'ai.reference.read' }, // BE-064
 ];
 
+/** The only routes a candidate token may call: its own attempt (the id is checked in roleplay.js). */
+export const CANDIDATE_ROUTES = [
+  { method: 'GET', path: /^\/talent\/assessments\/[^/]+$/ }, // BE-060
+  { method: 'POST', path: /^\/talent\/assessments\/[^/]+\/responses$/ }, // BE-062
+];
+
 aiRouter.use(authenticateAi);
 aiRouter.use((req, res, next) => {
   // Answers depend on who is asking: the AI service must not cache them across a tenant.
@@ -78,6 +99,11 @@ aiRouter.use((req, res, next) => {
   res.set('X-API-Version', '1');
   // Super admins sit above all organisations, so there is no tenant to read.
   if (!req.auth.organisationId) return next(AppError.forbidden());
+  if (req.auth.candidate) {
+    return CANDIDATE_ROUTES.some((r) => r.method === req.method && r.path.test(req.path))
+      ? next()
+      : next(new AppError(403, 'CANDIDATE_TOKEN_NOT_ALLOWED', 'A candidate token cannot read this'));
+  }
   const service = req.auth.service;
   if (!service) return next();
   const route = SERVICE_ROUTES.find((r) => r.method === req.method && r.path.test(req.path));
@@ -221,13 +247,28 @@ aiRouter.get(
   controller.library,
 );
 
-// Talent assessments, read with an assessor's token (assessments.view or .manage). Others get 404.
+// Talent assessments, read with an assessor's token (assessments.view or .manage), or a candidate's
+// token for their own attempt (BE-060 only). Others get 404.
 // BE-060  GET /api/ai/v1/talent/assessments/:id  -> the record and its rubric
 aiRouter.get(
   '/talent/assessments/:id',
   requireFeature(TALENT_ASSESSMENT),
   validate({ params: idParams }),
-  async (req, res) => res.json(await talent.forAi(req.auth, req.validated.params.id)),
+  async (req, res) =>
+    res.json(
+      req.auth.candidate
+        ? await candidateAssessmentForAi(req.auth, req.validated.params.id)
+        : await talent.forAi(req.auth, req.validated.params.id),
+    ),
+);
+// BE-062  POST /api/ai/v1/talent/assessments/:id/responses  -> 201 { library_item_id, roleplay_id, received_at }
+// An AI role-play's transcript, with the candidate's token (BE-006) or the employee's own token.
+aiRouter.post(
+  '/talent/assessments/:id/responses',
+  requireFeature(TALENT_ASSESSMENT),
+  validate({ params: idParams, body: roleplaySubmission }),
+  async (req, res) =>
+    res.status(201).json(await submitRoleplay(req.auth, req.validated.params.id, req.validated.body)),
 );
 // BE-061  GET /api/ai/v1/talent/assessments/:id/responses  -> { items, next_cursor }
 aiRouter.get(

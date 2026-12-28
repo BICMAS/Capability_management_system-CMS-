@@ -22,7 +22,7 @@ import {
   INTERVIEW_REQUESTS,
   logInterviewEvent,
 } from './interviewEvents.js';
-import { WRITTEN } from '../../lib/assessmentOptions.js';
+import { WRITTEN, AI_ROLEPLAY } from '../../lib/assessmentOptions.js';
 import { asGiven } from './assessmentVersions.js';
 import * as cvBank from './cvBank.service.js';
 
@@ -276,6 +276,8 @@ async function candidateQuestions(c) {
     text: q.text,
     responseType: q.responseType,
     options: q.options.map((o) => ({ id: o.id, text: o.text })),
+    // An AI role-play opens this scenario in the AI service (BE-082).
+    ...(q.responseType === AI_ROLEPLAY && { scenarioId: q.scenarioId ?? null }),
   }));
 }
 
@@ -362,10 +364,11 @@ publicRecruitmentRouter.post(
     let correct = 0;
     let toMark = 0;
     for (const q of questions) {
-      const given = req.body.answers[q.id];
+      // A role-play's answer is the transcript the AI service sent (BE-062), not the candidate's.
+      const given = q.responseType === AI_ROLEPLAY ? c.answers?.[q.id] : req.body.answers[q.id];
       if (!given) continue;
       answers[q.id] = given;
-      if (q.responseType === WRITTEN) {
+      if (q.responseType === WRITTEN || q.responseType === AI_ROLEPLAY) {
         toMark += 1;
         continue;
       }

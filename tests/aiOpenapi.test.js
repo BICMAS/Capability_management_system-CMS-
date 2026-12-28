@@ -50,9 +50,14 @@ describe('GET /api/ai/v1/openapi.json (BE-090)', () => {
     expect(documented.sort()).toEqual(routerPaths().sort());
   });
 
-  it('needs a sign-in token for everything but itself, the signing keys and the token endpoint', async () => {
+  it('needs a sign-in token for everything but itself, the signing keys and the token endpoints', async () => {
     const { body } = await request(app).get('/api/ai/v1/openapi.json');
-    const open = ['GET /openapi.json', 'GET /.well-known/jwks.json', 'POST /oauth/token'];
+    const open = [
+      'GET /openapi.json',
+      'GET /.well-known/jwks.json',
+      'POST /oauth/token',
+      'POST /talent/invites/{invite_token}/session',
+    ];
     for (const [path, item] of Object.entries(body.paths)) {
       const [[method, op]] = Object.entries(item);
       if (open.includes(`${method.toUpperCase()} ${path}`)) {
