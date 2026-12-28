@@ -105,6 +105,7 @@ model Organisation {
   candidateEmails   CandidateEmail[]
   talentAssessments TalentAssessment[]
   developmentPlans  DevelopmentPlan[]
+  aiInboundEvents   AiInboundEvent[]
 
   @@map("organisations")
 }
@@ -412,6 +413,7 @@ model Employee {
   training          TrainingItem[]
   talentAssessments TalentAssessment[]
   developmentPlans  DevelopmentPlan[]
+  aiInboundEvents   AiInboundEvent[]
 
   @@unique([organisationId, employeeCode])
   @@unique([organisationId, email])
@@ -1697,4 +1699,27 @@ model AiEvent {
 
   @@index([deliveredAt, failedAt, nextAttemptAt])
   @@map("ai_events")
+}
+
+/// An event the AI service sent BCMS (BE-081): a finished coaching session (a practice signal, never a
+/// verified level), a recommendation ready, or a failed AI job. Kept once per event_id.
+model AiInboundEvent {
+  id             String   @id @default(uuid()) @db.Uuid
+  organisationId String   @map("organisation_id") @db.Uuid
+  eventId        String   @map("event_id")
+  // coaching.session.completed, ai.recommendation.available or ai.job.failed
+  type           String
+  subject        Json
+  data           Json
+  // The employee it is about, when it names one of the organisation's employees.
+  employeeId     String?  @map("employee_id") @db.Uuid
+  occurredAt     DateTime @map("occurred_at")
+  receivedAt     DateTime @default(now()) @map("received_at")
+
+  organisation Organisation @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  employee     Employee?    @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@unique([organisationId, eventId])
+  @@index([employeeId, type, occurredAt])
+  @@map("ai_inbound_events")
 }
