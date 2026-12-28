@@ -2,7 +2,7 @@ import { frameworkOf } from '../../lib/levels.js';
 import { prisma } from '../../lib/prisma.js';
 import { AppError } from '../../utils/AppError.js';
 import { skillKeyOf } from '../../lib/skillKey.js';
-import { WRITTEN } from '../../lib/assessmentOptions.js';
+import { AI_ROLEPLAY, markedByPerson } from '../../lib/assessmentOptions.js';
 import {
   isAgreed,
   profileVersion,
@@ -65,6 +65,7 @@ export async function getLibrary(auth, query) {
       responseType: true,
       competency: true,
       rubric: true,
+      scenarioId: true,
       updatedAt: true,
       options: { orderBy: { position: 'asc' }, select: { id: true, text: true } },
       assessment: {
@@ -75,12 +76,13 @@ export async function getLibrary(auth, query) {
     take: query.limit + 1,
   });
   return paged(rows, query.limit, (q) => {
-    const written = q.responseType === WRITTEN;
+    const written = markedByPerson(q.responseType);
+    const roleplay = q.responseType === AI_ROLEPLAY;
     const updated = q.updatedAt > q.assessment.updatedAt ? q.updatedAt : q.assessment.updatedAt;
     return {
       id: q.id,
       title: q.title,
-      type: written ? 'scenario' : 'situational_judgement',
+      type: roleplay ? 'ai_roleplay' : written ? 'scenario' : 'situational_judgement',
       // Questions name a competency, not a library skill: its name key, as in role profiles.
       skill_id: skillKeyOf({ name: q.competency }),
       skill_name: q.competency,
@@ -90,7 +92,8 @@ export async function getLibrary(auth, query) {
         ? { stem: q.text, rubric: q.rubric || null }
         : { stem: q.text, options: q.options.map((o) => ({ option_key: o.id, text: o.text })) },
       reusable_role_ids: q.assessment.roles.map((r) => r.jobRoleId),
-      scenario_id: null,
+      // An AI role-play's scenario in the AI service (BE-082).
+      scenario_id: roleplay ? (q.scenarioId ?? null) : null,
       assessment_id: q.assessment.id,
       assessment_status: q.assessment.status,
       updated_at: updated.toISOString(),

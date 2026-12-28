@@ -178,7 +178,9 @@ const CatalogueItem = object({
 const LibraryItem = object({
   id: str.describe('The question id'),
   title: str,
-  type: z.enum(['situational_judgement', 'scenario']).describe('scenario: a written answer'),
+  type: z
+    .enum(['situational_judgement', 'scenario', 'ai_roleplay'])
+    .describe('scenario: a written answer; ai_roleplay: an AI role-play (BE-082)'),
   skill_id: str.describe('The competency\'s name key, "name:<competency>"'),
   skill_name: str,
   target_level: z.null(),
@@ -187,7 +189,7 @@ const LibraryItem = object({
     object({ stem: str, rubric: maybe(str) }),
   ]),
   reusable_role_ids: ids.describe('The job roles its assessment is linked to'),
-  scenario_id: z.null(),
+  scenario_id: maybe(str).describe("An AI role-play's scenario in the AI service"),
   assessment_id: str,
   assessment_status: str,
   updated_at: time,
@@ -264,8 +266,10 @@ const DevelopmentPlan = object({
 
 const TalentAssessment = object({
   id: str,
-  type: str,
-  subject: object({ type: z.literal('employee'), id: str }),
+  type: str.describe('development or promotion; recruitment for a candidate (their attempt id)'),
+  subject: object({ type: z.enum(['employee', 'candidate']), id: str }).describe(
+    "A candidate's id is their application",
+  ),
   role_id: str,
   role_profile_version: str,
   status: str,
@@ -366,6 +370,25 @@ const TokenRequest = z.object({
   scope: str.optional().describe('Client credentials: ai.reference.read and/or ai.events.write'),
 });
 
+const CandidateSession = object({
+  access_token: str,
+  token_type: z.literal('Bearer'),
+  expires_in: int.describe("Until the attempt's time runs out, an hour at most"),
+  assessment_id: str.describe("The attempt; the token's scope is assessment:{assessment_id}"),
+});
+
+const RoleplayTranscript = z.object({
+  library_item_id: str.describe('The AI_ROLEPLAY question'),
+  item_type: z.literal('ai_roleplay'),
+  transcript: z.array(z.object({ role: str, text: str, created_at: time })),
+  roleplay_id: str,
+  started_at: time,
+  ended_at: time,
+  source: z.record(z.string(), z.unknown()).describe("The AI service's provenance"),
+});
+
+const RoleplayAccepted = object({ library_item_id: str, roleplay_id: str, received_at: time });
+
 const OAuthErrorAnswer = object({
   error: z.enum([
     'invalid_request',
@@ -409,6 +432,23 @@ export const AI_OPERATIONS = [
     answer: ['Token', TokenAnswer],
   },
   { id: 'BE-004', path: '/me', summary: 'The caller', answer: ['Me', Me] },
+  {
+    id: 'BE-006',
+    method: 'post',
+    path: '/talent/invites/{invite_token}/session',
+    summary:
+      "A candidate's assessment link token, while their attempt is running, exchanged for a token the AI " +
+      'service accepts (sub candidate:{attempt}, roles [candidate], scope assessment:{attempt}). It may ' +
+      'call only BE-060 and BE-062 for that attempt.',
+    public: true,
+    params: z.object({ invite_token: str }),
+    errors: {
+      409: 'The attempt has not started (NOT_STARTED) or is submitted (ALREADY_SUBMITTED)',
+      410: "The attempt's time is over (LINK_EXPIRED)",
+      503: 'AI_SIGNING_KEY is not set (AI_TOKENS_UNAVAILABLE)',
+    },
+    answer: ['CandidateSession', CandidateSession],
+  },
   {
     id: 'BE-005',
     path: '/tenants/{id}/entitlements',
@@ -572,8 +612,29 @@ export const AI_OPERATIONS = [
     path: '/talent/assessments/{id}',
     params: idParams,
     feature: 'talent_assessment',
-    summary: 'A talent assessment and its rubric',
+    summary:
+      "A talent assessment and its rubric; with a candidate token (BE-006), the candidate's own " +
+      'recruitment attempt, with the vacancy role as rubric and no scores',
+    errors: { 409: 'A candidate attempt whose vacancy has no job role (NO_JOB_ROLE)' },
     answer: ['TalentAssessment', TalentAssessment],
+  },
+  {
+    id: 'BE-062',
+    method: 'post',
+    path: '/talent/assessments/{id}/responses',
+    params: idParams,
+    feature: 'talent_assessment',
+    summary:
+      "An AI role-play's transcript for an AI_ROLEPLAY question, with the candidate's token (BE-006) or the " +
+      "employee's own token, while the attempt is open. A later one for the same question replaces it.",
+    body: RoleplayTranscript,
+    status: 201,
+    errors: {
+      409: 'Not started, or already submitted',
+      410: "The candidate's time is over",
+      422: 'The question is not in the assessment, or not an AI role-play',
+    },
+    answer: ['RoleplayAccepted', RoleplayAccepted],
   },
   {
     id: 'BE-061',
@@ -621,13 +682,13 @@ const errorReply = (description) => ({
 
 function operation(op) {
   const responses = {
-    200: op.file
+    [op.status ?? 200]: op.file
       ? {
           description: 'The file, with its own content type',
           content: { 'application/octet-stream': { schema: { type: 'string', format: 'binary' } } },
         }
       : {
-          description: 'OK',
+          description: op.status === 201 ? 'Created' : 'OK',
           content: {
             'application/json': {
               schema: op.answer ? { $ref: `#/components/schemas/${op.answer[0]}` } : { type: 'object' },
@@ -660,6 +721,8 @@ function operation(op) {
     );
   }
   if (op.params) responses[404] = errorReply('Not found, or not visible to the caller');
+  for (const [code, description] of Object.entries(op.errors ?? {}))
+    responses[code] = errorReply(description);
   return {
     operationId: op.id.split(',')[0].trim(),
     summary: `${op.id}: ${op.summary}`,
@@ -674,7 +737,9 @@ function operation(op) {
           requestBody: {
             required: true,
             content: {
-              'application/x-www-form-urlencoded': { schema: jsonSchema(op.body, 'input') },
+              ...(op.oauth && {
+                'application/x-www-form-urlencoded': { schema: jsonSchema(op.body, 'input') },
+              }),
               'application/json': { schema: jsonSchema(op.body, 'input') },
             },
           },

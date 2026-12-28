@@ -37,6 +37,9 @@ const envSchema = z
     AI_CLIENT_SECRET: z.string().min(32, 'AI_CLIENT_SECRET must be at least 32 characters').optional(),
     // The audience of tokens BCMS issues for its own /api/ai/v1 (exchanged and service tokens).
     AI_API_AUDIENCE: z.string().min(1).default('bcms'),
+    // The audience the AI service checks on tokens it is given directly: candidate role-play tokens
+    // (BE-006) carry it as well as AI_API_AUDIENCE. Unset: AI_API_AUDIENCE only.
+    AI_SERVICE_AUDIENCE: z.string().min(1).optional(),
     // Who makes the video avatar: heygen (HeyGen LiveAvatar) or simli. Unset = heygen.
     AVATAR_PROVIDER: z.enum(['heygen', 'simli']).default('heygen'),
     // Simli. Without the key and a face, POST /avatar/sessions returns 503. With both _FEMALE and

@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { prisma } from '../../lib/prisma.js';
 import { skillKeyOf } from '../../lib/skillKey.js';
 import { AppError } from '../../utils/AppError.js';
-import { WRITTEN } from '../../lib/assessmentOptions.js';
+import { AI_ROLEPLAY, markedByPerson } from '../../lib/assessmentOptions.js';
+import { transcriptText } from '../../lib/roleplay.js';
 import { usable, versionToGive, asGiven } from '../recruitment/assessmentVersions.js';
 import { isAgreed, profileVersion } from '../ai/ai.mappers.js';
 
@@ -330,6 +331,7 @@ const questionsSelect = {
     responseType: true,
     competency: true,
     rubric: true,
+    scenarioId: true,
     options: { orderBy: { position: 'asc' }, select: { id: true, text: true, isCorrect: true } },
   },
 };
@@ -345,6 +347,7 @@ async function forSubject(auth, id) {
       status: true,
       dueAt: true,
       startedAt: true,
+      roleplays: true,
       orgAssessmentId: true,
       orgAssessmentVersion: true,
       orgAssessment: { select: { purpose: true, durationMinutes: true, questions: questionsSelect } },
@@ -355,8 +358,15 @@ async function forSubject(auth, id) {
 }
 
 // A question answered by picking an option is a situational-judgement item; a written question is
-// answered in the person's own words, as a scenario item with no options.
-const itemType = (q) => (q.responseType === WRITTEN ? 'scenario' : 'situational_judgement');
+// answered in the person's own words, as a scenario item with no options; an AI role-play is answered
+// by its transcript (BE-062).
+const itemType = (q) =>
+  q.responseType === AI_ROLEPLAY
+    ? 'ai_roleplay'
+    : markedByPerson(q.responseType)
+      ? 'scenario'
+      : 'situational_judgement';
+const roleplayScenario = (q) => q.responseType === AI_ROLEPLAY && { scenario_id: q.scenarioId ?? null };
 
 /**
  * BE-069: the questions without the answer key. Opening it the first time starts it.
@@ -388,10 +398,12 @@ export async function delivery(auth, id) {
         title: q.title,
         stem: q.text,
         competency: q.competency,
-        options:
-          q.responseType === WRITTEN ? null : q.options.map((o) => ({ option_key: o.id, text: o.text })),
+        options: markedByPerson(q.responseType)
+          ? null
+          : q.options.map((o) => ({ option_key: o.id, text: o.text })),
         rating_scale: null,
         estimated_minutes: minutes,
+        ...roleplayScenario(q),
       })),
     },
   };
@@ -409,6 +421,8 @@ export async function submit(auth, id, { responses }) {
     const question = questions.get(r.item_id);
     if (!question)
       throw new AppError(422, 'UNKNOWN_ITEM', 'A response is for a question not in this assessment');
+    // A role-play is answered by the transcript the AI service sent, below.
+    if (question.responseType === AI_ROLEPLAY) continue;
     if (r.selected_option_key && !question.options.some((o) => o.id === r.selected_option_key)) {
       throw new AppError(422, 'UNKNOWN_OPTION', `"${question.title}" has no such option`);
     }
@@ -418,8 +432,12 @@ export async function submit(auth, id, { responses }) {
       rating: r.rating ?? null,
     };
   }
+  for (const q of questions.values()) {
+    const roleplay = q.responseType === AI_ROLEPLAY && assessment.roleplays?.[q.id];
+    if (roleplay) answers[q.id] = { optionId: null, text: transcriptText(roleplay.transcript), rating: null };
+  }
   const missing = [...questions.values()]
-    .filter((q) => (q.responseType === WRITTEN ? !answers[q.id]?.text : !answers[q.id]?.optionId))
+    .filter((q) => (markedByPerson(q.responseType) ? !answers[q.id]?.text : !answers[q.id]?.optionId))
     .map((q) => q.title);
   if (missing.length) {
     throw new AppError(422, 'RESPONSES_INCOMPLETE', 'Answer every question before submitting', { missing });
@@ -527,18 +545,18 @@ export async function itemsForAi(auth, id) {
         skill_ids: skill ? [skill.skillKey] : [],
         target_level: skill?.requiredLevel ?? null,
         expected_indicator_ids: [],
-        options:
-          q.responseType === WRITTEN
-            ? null
-            : q.options.map((o) => ({
-                option_key: o.id,
-                text: o.text,
-                score: o.isCorrect ? 5 : 1,
-                indicator_ids: [],
-              })),
+        options: markedByPerson(q.responseType)
+          ? null
+          : q.options.map((o) => ({
+              option_key: o.id,
+              text: o.text,
+              score: o.isCorrect ? 5 : 1,
+              indicator_ids: [],
+            })),
         // Marking bands need a level each; a written question's rubric is free text.
         marking_guide: [],
-        ...(q.responseType === WRITTEN && { rubric: q.rubric }),
+        ...(markedByPerson(q.responseType) && { rubric: q.rubric }),
+        ...roleplayScenario(q),
         respondent: 'subject',
       };
     }),

@@ -14,6 +14,7 @@ const questionSelect = {
   competency: true,
   difficulty: true,
   rubric: true,
+  scenarioId: true,
   origin: true,
   options: { select: { id: true, text: true, isCorrect: true }, orderBy: { position: 'asc' } },
 };

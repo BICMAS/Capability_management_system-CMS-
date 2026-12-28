@@ -5,8 +5,8 @@ import { AppError } from '../../utils/AppError.js';
 import { ASSESSMENT_TYPES, ROLE_FAMILIES, values } from '../../lib/assessmentOptions.js';
 import { templateFields } from '../assessmentTemplates/assessmentTemplates.schemas.js';
 import {
-  createQuestionSchema,
-  updateQuestionSchema,
+  createOrgQuestionSchema,
+  updateOrgQuestionSchema,
   reorderQuestionsSchema,
 } from '../assessmentTemplates/questions.schemas.js';
 import { recruitmentRouter } from './common.js';
@@ -102,7 +102,10 @@ const originSchema = z.discriminatedUnion('kind', [
   }),
   z.object({ kind: z.literal('template'), source: z.string().trim().max(300).default('') }),
 ]);
-const orgQuestionSchema = z.intersection(createQuestionSchema, z.object({ origin: originSchema.optional() }));
+const orgQuestionSchema = z.intersection(
+  createOrgQuestionSchema,
+  z.object({ origin: originSchema.optional() }),
+);
 
 // POST /org-assessments/:id/questions { ...question, origin? } -> { question }
 r.post('/:id/questions', validate({ params: idParams, body: orgQuestionSchema }), async (req, res) => {
@@ -119,7 +122,7 @@ r.put(
 );
 r.patch(
   '/:id/questions/:questionId',
-  validate({ params: questionParams, body: updateQuestionSchema }),
+  validate({ params: questionParams, body: updateOrgQuestionSchema }),
   async (req, res) => {
     const { id, questionId } = req.validated.params;
     res.json({ question: await service.updateQuestion(req.auth, id, questionId, req.body) });

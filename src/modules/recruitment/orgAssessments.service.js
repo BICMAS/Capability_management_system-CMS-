@@ -8,14 +8,16 @@ import {
   PROFICIENCY_LEVELS,
   RESPONSE_TYPES,
   DIFFICULTY_LEVELS,
-  WRITTEN,
+  AI_ROLEPLAY,
+  markedByPerson,
 } from '../../lib/assessmentOptions.js';
 import { questionCode } from '../assessmentTemplates/questions.service.js';
 import { checkSavedQuestion } from '../assessmentTemplates/questions.schemas.js';
 import { has, need, actorName, claim } from './common.js';
 import { usable, saveVersion, pinBeforeRevising } from './assessmentVersions.js';
 
-const labelOf = (list, value) => list.find((o) => o.value === value)?.label ?? value;
+const labelOf = (list, value) =>
+  value === AI_ROLEPLAY ? 'AI role-play' : (list.find((o) => o.value === value)?.label ?? value);
 const EDITABLE = ['draft', 'returned'];
 
 const questionInclude = {
@@ -35,6 +37,8 @@ export function presentQuestion(q, index) {
     difficulty: q.difficulty,
     difficultyLabel: labelOf(DIFFICULTY_LEVELS, q.difficulty),
     rubric: q.rubric,
+    // For an AI role-play: the AI service's scenario (null for other questions).
+    scenarioId: q.scenarioId ?? null,
     // Where it came from (AI draft or master template); null when written by a person here.
     origin: q.origin ?? null,
     options: q.options.map((o) => ({ ...o, label: o.isCorrect ? `(correct) ${o.text}` : o.text })),
@@ -380,6 +384,7 @@ export async function addQuestion(auth, id, q) {
       competency: competencyOf(a, q.competency),
       difficulty: q.difficulty,
       rubric: q.rubric ?? '',
+      scenarioId: q.responseType === AI_ROLEPLAY ? q.scenarioId : null,
       // Set when it is added (an AI draft, for example); editing the question keeps it.
       ...(q.origin && { origin: q.origin }),
       options: { create: optionRows(q.options) },
@@ -401,10 +406,15 @@ export async function updateQuestion(auth, id, questionId, { options, ...data })
   const a = await editable(auth, id);
   const q = await question(a, questionId);
   const responseType = data.responseType ?? q.responseType;
-  // A written question has no options, so changing a question to written removes them.
-  const written = responseType === WRITTEN;
+  // A written question or role-play has no options, so changing a question to one removes them.
+  const written = markedByPerson(responseType);
+  // Only a role-play keeps a scenario.
+  const scenarioId =
+    responseType === AI_ROLEPLAY ? (data.scenarioId !== undefined ? data.scenarioId : q.scenarioId) : null;
+  if (data.scenarioId !== undefined || scenarioId !== q.scenarioId) data.scenarioId = scenarioId;
   checkSavedQuestion({
     responseType,
+    scenarioId,
     rubric: data.rubric ?? q.rubric,
     optionCount: options?.length ?? (await prisma.orgAssessmentOption.count({ where: { questionId } })),
   });
@@ -708,6 +718,7 @@ export async function discardRevision(auth, id) {
         competency: q.competency,
         difficulty: q.difficulty,
         rubric: q.rubric ?? '',
+        scenarioId: q.scenarioId ?? null,
         ...(q.origin && { origin: q.origin }),
       })),
     });
@@ -791,6 +802,7 @@ export async function copy(auth, id) {
           competency: q.competency,
           difficulty: q.difficulty,
           rubric: q.rubric,
+          scenarioId: q.scenarioId ?? null,
           // Keeps where each question came from.
           ...(q.origin && { origin: q.origin }),
           options: {

@@ -1127,6 +1127,23 @@ describe('GET /talent/library (BE-064)', () => {
     });
   });
 
+  it('lists an AI role-play with its scenario (BE-082)', async () => {
+    prisma.orgAssessmentQuestion.findMany.mockResolvedValue([
+      question({
+        responseType: 'AI_ROLEPLAY',
+        options: [],
+        rubric: 'Calms the customer',
+        scenarioId: 'scn-1',
+      }),
+    ]);
+    const res = await get('/talent/library', recruiter());
+    expect(res.body.items[0]).toMatchObject({
+      type: 'ai_roleplay',
+      scenario_id: 'scn-1',
+      content: { stem: expect.any(String), rubric: 'Calms the customer' },
+    });
+  });
+
   it('needs the Talent Assessment feature and permission to see the library', async () => {
     expect((await get('/talent/library', as({ permissions: ['recruitment.view'] }))).status).toBe(403);
     expect((await get('/talent/library', recruiter([]))).status).toBe(403);
