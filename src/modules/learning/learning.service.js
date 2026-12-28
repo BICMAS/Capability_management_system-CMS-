@@ -5,6 +5,7 @@ import { skillKeyOf } from '../../lib/skillKey.js';
 import { withCapabilities } from '../capabilities/capabilities.service.js';
 import { skillNamed } from '../growth/growth.service.js';
 import { inDepartment } from '../../lib/departments.js';
+import { aiEvent } from '../../lib/aiEvents.js';
 
 const day = (d) => (d ? d.toISOString().slice(0, 10) : null);
 const today = () => new Date().toISOString().slice(0, 10);
@@ -97,6 +98,10 @@ export async function getResource(auth, id) {
   return presentResource(await findResource(auth.organisationId, id));
 }
 
+/** Tells the AI service its cached learning catalogue is out of date (BE-080). */
+const catalogueChanged = (organisationId, id) =>
+  aiEvent(organisationId, 'learning.catalogue.updated', { type: 'learning_resource', id });
+
 export async function createResource(auth, data) {
   const keys = [...new Set(data.skillKeys)];
   const r = await prisma.learningResource.create({
@@ -107,6 +112,7 @@ export async function createResource(auth, data) {
       organisationId: auth.organisationId,
     },
   });
+  await catalogueChanged(auth.organisationId, r.id);
   return presentResource(r);
 }
 
@@ -117,7 +123,9 @@ export async function updateResource(auth, id, data) {
     next.skillKeys = [...new Set(data.skillKeys)];
     next.skillNames = await namesFor(auth.organisationId, next.skillKeys);
   }
-  return presentResource(await prisma.learningResource.update({ where: { id }, data: next }));
+  const r = await prisma.learningResource.update({ where: { id }, data: next });
+  await catalogueChanged(auth.organisationId, id);
+  return presentResource(r);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -281,6 +289,18 @@ export async function updateTraining(auth, id, data) {
   }
   if (data.status && data.status !== 'completed') next.completedAt = null;
   const updated = await prisma.trainingItem.update({ where: { id }, data: next, include: trainingInclude });
+  if (data.status === 'completed' && item.status !== 'completed') {
+    await aiEvent(
+      auth.organisationId,
+      'learning.record.completed',
+      { type: 'employee', id: item.employee.id },
+      {
+        employee_id: item.employee.id,
+        training_id: id,
+        resource_id: item.resource?.id ?? null,
+      },
+    );
+  }
   if (
     data.status === 'completed' &&
     item.status !== 'completed' &&

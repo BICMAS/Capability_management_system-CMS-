@@ -18,6 +18,7 @@ import { inviteLink, issuePasswordSetupToken, sendOrganisationProvisionedEmail }
 import { AppError } from '../../utils/AppError.js';
 import { isUniqueViolation } from '../../utils/prismaErrors.js';
 import { RESERVED_SLUGS, slugField } from './organisations.schemas.js';
+import { aiEvent } from '../../lib/aiEvents.js';
 
 const organisationSelect = {
   id: true,
@@ -471,7 +472,15 @@ export async function updateOrganisation(
 ) {
   const existing = await prisma.organisation.findUnique({
     where: { id },
-    select: { id: true, status: true, subscriptionTier: true, billingCycle: true, renewalDate: true },
+    select: {
+      id: true,
+      status: true,
+      subscriptionTier: true,
+      billingCycle: true,
+      renewalDate: true,
+      features: true,
+      isActive: true,
+    },
   });
   if (!existing) throw AppError.notFound('Organisation not found');
 
@@ -519,6 +528,19 @@ export async function updateOrganisation(
       data,
       select: organisationSelect,
     });
+    const same = (x, y) => [...(x ?? [])].sort().join() === [...(y ?? [])].sort().join();
+    if (
+      existing.status !== 'DRAFT' &&
+      (!same(existing.features, organisation.features) || existing.isActive !== organisation.isActive)
+    ) {
+      // The AI service re-reads which AI features the plan includes (BE-005).
+      await aiEvent(
+        id,
+        'tenant.entitlements.changed',
+        { type: 'tenant', id },
+        { is_active: organisation.isActive },
+      );
+    }
     return toPublicOrganisation(organisation);
   } catch (err) {
     if (isUniqueViolation(err)) throw new AppError(409, 'SLUG_TAKEN', 'That tenant URL is already in use');

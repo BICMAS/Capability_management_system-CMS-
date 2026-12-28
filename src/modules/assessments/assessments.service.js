@@ -1,6 +1,7 @@
 import { prisma } from '../../lib/prisma.js';
 import { notify } from '../../lib/notify.js';
 import { AppError } from '../../utils/AppError.js';
+import { aiEvent } from '../../lib/aiEvents.js';
 
 /**
  * Capability assessments (stage 1: self-assessment, evidence and reviewer decisions; no interview).
@@ -449,6 +450,16 @@ export async function addEvidence(auth, id, { title, kind, notes, workDate, skil
     return created;
   });
   await logEvent(id, auth, 'Evidence added', `${title} (${items.map((i) => i.name).join(', ')})`);
+  await aiEvent(
+    auth.organisationId,
+    'evidence.submitted',
+    { type: 'employee', id: assessment.employeeId },
+    {
+      employee_id: assessment.employeeId,
+      evidence_id: evidence.id,
+      assessment_id: id,
+    },
+  );
   return { evidenceId: evidence.id, assessment: await getAssessment(auth, id) };
 }
 
@@ -623,7 +634,22 @@ export async function decide(auth, id, skillId, input) {
  * Copies released results into the employee's capability record (the Manager Hub reads it):
  * self-ratings, and the verified or observed level of each decided skill.
  */
-export async function syncCapabilities(tx, assessment, items, verifiedById) {
+export async function syncCapabilities(tx, assessment, items, verifiedById, { announce = true } = {}) {
+  const verifiedKeys = items.filter((i) => typeof i.current?.level === 'number').map((i) => i.skillKey);
+  // Releasing a cycle's results tells the AI service once, as assessment.cycle.completed.
+  if (announce && verifiedKeys.length) {
+    // Outside the transaction: if it rolls back, the AI service only re-reads unchanged data.
+    await aiEvent(
+      assessment.organisationId,
+      'capability.verified',
+      { type: 'employee', id: assessment.employeeId },
+      {
+        employee_id: assessment.employeeId,
+        assessment_id: assessment.id,
+        skill_ids: verifiedKeys,
+      },
+    );
+  }
   for (const item of items) {
     const level = item.current?.level;
     const verified = typeof level === 'number';

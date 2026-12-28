@@ -7,6 +7,7 @@ import { AI_ROLEPLAY, markedByPerson } from '../../lib/assessmentOptions.js';
 import { transcriptText } from '../../lib/roleplay.js';
 import { usable, versionToGive, asGiven } from '../recruitment/assessmentVersions.js';
 import { isAgreed, profileVersion } from '../ai/ai.mappers.js';
+import { aiEvent } from '../../lib/aiEvents.js';
 
 /**
  * AI Talent Assessment: an approved assessment from the organisation's library (OrgAssessment),
@@ -342,6 +343,7 @@ async function forSubject(auth, id) {
     where: { id, organisationId: auth.organisationId, employee: { userId: auth.userId, removedAt: null } },
     select: {
       id: true,
+      employeeId: true,
       title: true,
       type: true,
       status: true,
@@ -453,6 +455,15 @@ export async function submit(auth, id, { responses }) {
     },
     select: { id: true },
   });
+  await aiEvent(
+    auth.organisationId,
+    'talent.assessment.submitted',
+    { type: 'talent_assessment', id },
+    {
+      assessment_id: id,
+      employee_id: assessment.employeeId,
+    },
+  );
   return { status: 'submitted', submitted_at: now.toISOString() };
 }
 
