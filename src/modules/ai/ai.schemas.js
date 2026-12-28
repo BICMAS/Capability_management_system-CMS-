@@ -46,6 +46,9 @@ export const skillsQuery = z.object({
   ...page,
 });
 
+/** BE-064. */
+export const libraryQuery = z.object({ updated_since: since, ...page });
+
 /** BE-025. The AI service's names for job role statuses. */
 export const rolesQuery = z.object({
   status: z

@@ -4,11 +4,13 @@ import jwt from 'jsonwebtoken';
 import { validate } from '../../middleware/validate.js';
 import { FEATURE as TALENT_ASSESSMENT } from '../recruitment/common.js';
 import * as talent from '../talentAssessments/talentAssessments.service.js';
+import { canView as canViewLibrary } from '../recruitment/orgAssessments.service.js';
 import { authenticate, requireFeature, requirePermission } from '../../middleware/auth.js';
 import { AppError } from '../../utils/AppError.js';
 import {
   catalogueQuery,
   idParams,
+  libraryQuery,
   orgUnitsQuery,
   profileQuery,
   rolesQuery,
@@ -66,6 +68,7 @@ export const SERVICE_ROUTES = [
   { method: 'GET', path: /^\/skills$/, scope: 'ai.reference.read' }, // BE-021
   { method: 'GET', path: /^\/roles$/, scope: 'ai.reference.read' }, // BE-025
   { method: 'GET', path: /^\/tenants\/[^/]+\/entitlements$/, scope: 'ai.reference.read' }, // BE-005
+  { method: 'GET', path: /^\/talent\/library$/, scope: 'ai.reference.read' }, // BE-064
 ];
 
 aiRouter.use(authenticateAi);
@@ -206,6 +209,16 @@ aiRouter.get(
   '/roles/:id/profile',
   validate({ params: idParams, query: profileQuery }),
   controller.roleProfile,
+);
+
+// BE-064  GET /api/ai/v1/talent/library?updated_since=&limit=&cursor=  -> { items, next_cursor }
+// (the recruitment assessment library: a service token, or someone who may see the library)
+aiRouter.get(
+  '/talent/library',
+  requireFeature(TALENT_ASSESSMENT),
+  (req, _res, next) => next(req.auth.service || canViewLibrary(req.auth) ? undefined : AppError.forbidden()),
+  validate({ query: libraryQuery }),
+  controller.library,
 );
 
 // Talent assessments, read with an assessor's token (assessments.view or .manage). Others get 404.

@@ -171,14 +171,17 @@ export function toSkill(skillKey, skill, framework, frameworkUpdatedAt) {
   };
 }
 
-/** BE-040, BE-041: a learning library resource as a catalogue item. */
+/**
+ * BE-040, BE-041: a learning library resource as a catalogue item. A resource linked to an AI
+ * coaching scenario is of kind ai_coaching and carries its scenario_id (BE-082).
+ */
 export function toCatalogueItem(resource) {
   return {
     id: resource.id,
     title: resource.title,
     description: resource.description || null,
-    // course, article, video, book, workshop or mentoring
-    kind: resource.type,
+    // course, article, video, book, workshop or mentoring; ai_coaching when it opens a scenario
+    kind: resource.scenarioId ? 'ai_coaching' : resource.type,
     provider: resource.provider || null,
     format: null, // not recorded
     duration_minutes: resource.durationMinutes ?? null,
@@ -186,7 +189,7 @@ export function toCatalogueItem(resource) {
     target_levels: resource.level ? [resource.level] : [],
     tags: [],
     status: resource.isActive ? 'active' : 'retired',
-    scenario_id: null, // no AI coaching items in the library yet
+    scenario_id: resource.scenarioId ?? null,
     updated_at: resource.updatedAt.toISOString(),
   };
 }

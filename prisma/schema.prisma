@@ -1002,6 +1002,9 @@ model LearningResource {
   skillNames      String[] @default([]) @map("skill_names")
   // The level it takes a learner to (1-7), if stated.
   level           Int?
+  // The AI service's coaching scenario this resource opens (BE-082); the AI catalogue then lists it
+  // as kind ai_coaching.
+  scenarioId      String?  @map("scenario_id")
   isActive        Boolean  @default(true) @map("is_active")
   createdAt       DateTime @default(now()) @map("created_at")
   updatedAt       DateTime @updatedAt @map("updated_at")
