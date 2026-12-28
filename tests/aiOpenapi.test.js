@@ -50,11 +50,12 @@ describe('GET /api/ai/v1/openapi.json (BE-090)', () => {
     expect(documented.sort()).toEqual(routerPaths().sort());
   });
 
-  it('needs a sign-in token for everything but itself', async () => {
+  it('needs a sign-in token for everything but itself, the signing keys and the token endpoint', async () => {
     const { body } = await request(app).get('/api/ai/v1/openapi.json');
+    const open = ['GET /openapi.json', 'GET /.well-known/jwks.json', 'POST /oauth/token'];
     for (const [path, item] of Object.entries(body.paths)) {
-      const op = item.get;
-      if (path === '/openapi.json' || path === '/.well-known/jwks.json') {
+      const [[method, op]] = Object.entries(item);
+      if (open.includes(`${method.toUpperCase()} ${path}`)) {
         expect(op.security).toEqual([]);
         continue;
       }
@@ -99,6 +100,8 @@ describe('GET /api/ai/v1/openapi.json (BE-090)', () => {
     expect(page(`/api/ai/v1/skills/ref%3ASCTY`)).toBe('one');
     expect(answerSchemaFor('GET', '/api/ai/v1/nothing-here')).toBeNull();
     expect(answerSchemaFor('POST', '/api/ai/v1/me')).toBeNull();
+    expect(answerSchemaFor('POST', '/api/ai/v1/oauth/token')).not.toBeNull();
+    expect(answerSchemaFor('GET', '/api/ai/v1/oauth/token')).toBeNull();
     expect(AI_OPERATIONS.filter((op) => !op.answer).map((op) => op.id)).toEqual(['BE-090', 'BE-071']);
   });
 });

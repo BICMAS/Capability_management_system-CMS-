@@ -318,6 +318,39 @@ const Jwks = object({
   ),
 });
 
+const TokenAnswer = object({
+  access_token: str,
+  token_type: z.literal('Bearer'),
+  expires_in: int.describe("Seconds: at most 900, and never past the user's own token"),
+  issued_token_type: z.literal('urn:ietf:params:oauth:token-type:access_token').optional(),
+  scope: str.optional().describe('Service tokens: the scopes granted'),
+});
+
+/** POST /oauth/token's form (application/x-www-form-urlencoded, or JSON). */
+const TokenRequest = z.object({
+  grant_type: z.enum(['urn:ietf:params:oauth:grant-type:token-exchange', 'client_credentials']),
+  client_id: str.optional().describe('Or HTTP Basic'),
+  client_secret: str.optional().describe('Or HTTP Basic'),
+  subject_token: str.optional().describe("Token exchange: the user's BCMS token"),
+  subject_token_type: z.literal('urn:ietf:params:oauth:token-type:access_token').optional(),
+  audience: str.optional().describe('Token exchange: AI_API_AUDIENCE (default "bcms")'),
+  tenant_id: str.optional().describe('Client credentials: the organisation id'),
+  scope: str.optional().describe('Client credentials: ai.reference.read and/or ai.events.write'),
+});
+
+const OAuthErrorAnswer = object({
+  error: z.enum([
+    'invalid_request',
+    'invalid_client',
+    'invalid_grant',
+    'invalid_scope',
+    'invalid_target',
+    'unsupported_grant_type',
+    'temporarily_unavailable',
+  ]),
+  error_description: str,
+});
+
 const ErrorAnswer = object({
   error: object({ code: str, message: str, details: z.unknown().optional() }),
 });
@@ -334,6 +367,18 @@ export const AI_OPERATIONS = [
     summary: 'Public keys of the tokens BCMS issues for the AI service (ES256; empty until a key is set)',
     public: true,
     answer: ['Jwks', Jwks],
+  },
+  {
+    id: 'BE-002, BE-003',
+    method: 'post',
+    path: '/oauth/token',
+    summary:
+      "Tokens for the AI service: a user's token exchanged for one that acts as them (RFC 8693), or a " +
+      "service token for one organisation (client credentials). Needs the AI service's client id and secret.",
+    public: true,
+    oauth: true,
+    body: TokenRequest,
+    answer: ['Token', TokenAnswer],
   },
   { id: 'BE-004', path: '/me', summary: 'The caller', answer: ['Me', Me] },
   {
@@ -535,6 +580,17 @@ function operation(op) {
           },
         },
   };
+  if (op.oauth) {
+    const oauthReply = (description) => ({
+      description,
+      content: { 'application/json': { schema: { $ref: '#/components/schemas/OAuthError' } } },
+    });
+    responses[400] = oauthReply(
+      'invalid_request, invalid_grant, invalid_scope, invalid_target or unsupported_grant_type',
+    );
+    responses[401] = oauthReply('invalid_client');
+    responses[503] = oauthReply('temporarily_unavailable: AI_SIGNING_KEY or the client is not set');
+  }
   if (op.params || op.query) responses[400] = errorReply('A path or query value is not valid');
   if (!op.public) {
     responses[401] = errorReply('No valid sign-in token');
@@ -556,6 +612,17 @@ function operation(op) {
     ...(op.feature ? { 'x-bcms-feature': op.feature } : {}),
     ...(op.permission ? { 'x-bcms-permission': op.permission } : {}),
     parameters: parameters(op),
+    ...(op.body
+      ? {
+          requestBody: {
+            required: true,
+            content: {
+              'application/x-www-form-urlencoded': { schema: jsonSchema(op.body, 'input') },
+              'application/json': { schema: jsonSchema(op.body, 'input') },
+            },
+          },
+        }
+      : {}),
     responses,
   };
 }
@@ -565,18 +632,19 @@ let built = null;
 /** The OpenAPI document (built once). */
 export function aiOpenApi() {
   if (built) return built;
-  const schemas = { Error: jsonSchema(ErrorAnswer) };
+  const schemas = { Error: jsonSchema(ErrorAnswer), OAuthError: jsonSchema(OAuthErrorAnswer) };
   for (const op of AI_OPERATIONS) if (op.answer) schemas[op.answer[0]] = jsonSchema(op.answer[1]);
   const paths = {};
-  for (const op of AI_OPERATIONS) paths[op.path] = { get: operation(op) };
+  for (const op of AI_OPERATIONS) paths[op.path] = { ...paths[op.path], [op.method ?? 'get']: operation(op) };
   built = {
     openapi: '3.1.0',
     info: {
       title: 'BCMS data for the AI service',
       version: '1',
       description:
-        'Read-only data the AI service reads from BCMS. Every call except this document needs a ' +
-        "BCMS sign-in token for a user in an organisation; answers depend on that user's permissions. " +
+        'Data the AI service reads from BCMS. Every call except this document, the signing keys and ' +
+        "the token endpoint needs a token: a user's BCMS sign-in token, a token exchanged for it (BE-002), " +
+        "or, for the few reference reads that allow it, a service token (BE-003). Answers depend on that user's permissions. " +
         'Field names are snake_case. The BE-xxx numbers are the AI service endpoint registry ids.',
     },
     servers: [{ url: '/api/ai/v1' }],
@@ -598,13 +666,13 @@ export function aiOpenApi() {
 }
 
 const matchers = AI_OPERATIONS.filter((op) => op.answer).map((op) => ({
+  method: (op.method ?? 'get').toUpperCase(),
   pattern: new RegExp(`^/api/ai/v1${op.path.replace(/\{[^}]+\}/g, '[^/]+')}$`),
   schema: op.answer[1],
 }));
 
-/** The schema of a 200 answer to `GET <url>` on /api/ai/v1, or null for a route not described. */
+/** The schema of a successful answer to `<method> <url>` on /api/ai/v1, or null for a route not described. */
 export function answerSchemaFor(method, url) {
-  if (method !== 'GET') return null;
   const path = url.split('?')[0];
-  return matchers.find((m) => m.pattern.test(path))?.schema ?? null;
+  return matchers.find((m) => m.method === method && m.pattern.test(path))?.schema ?? null;
 }
