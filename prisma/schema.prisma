@@ -588,10 +588,12 @@ model AvatarSession {
   provider          String   @default("heygen")
   // The provider's session id.
   providerSessionId String?  @map("provider_session_id")
-  // Longest the session may run; counted against the monthly allowance.
+  // Longest the session may run; counted against the monthly allowance until it is ended.
   maxMinutes        Int      @map("max_minutes")
   sandbox           Boolean  @default(false)
   createdAt         DateTime @default(now()) @map("created_at")
+  // When the app said the video stopped; from then the minutes it ran count instead of maxMinutes.
+  endedAt           DateTime? @map("ended_at")
 
   organisation Organisation @relation(fields: [organisationId], references: [id], onDelete: Cascade)
   user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)

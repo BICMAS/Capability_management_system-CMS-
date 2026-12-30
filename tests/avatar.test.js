@@ -12,7 +12,7 @@ process.env.AVATAR_MONTHLY_MINUTES = '120';
 vi.mock('../src/lib/prisma.js', () => ({
   prisma: {
     user: { findUnique: vi.fn() },
-    avatarSession: { aggregate: vi.fn(), create: vi.fn() },
+    avatarSession: { findMany: vi.fn(), findFirst: vi.fn(), updateMany: vi.fn(), create: vi.fn() },
     $disconnect: vi.fn(),
   },
 }));
@@ -39,7 +39,11 @@ function as(features = ['ai_coaching']) {
   return { Authorization: `Bearer ${signAccessToken(user)}` };
 }
 
-const used = (minutes) => prisma.avatarSession.aggregate.mockResolvedValue({ _sum: { maxMinutes: minutes } });
+// This month's sessions: one not yet ended, counted at its full length.
+const used = (minutes) =>
+  prisma.avatarSession.findMany.mockResolvedValue(
+    minutes ? [{ createdAt: new Date(), endedAt: null, maxMinutes: minutes }] : [],
+  );
 const simliReplies = (...replies) => {
   const fetchMock = vi.fn();
   for (const reply of replies) fetchMock.mockResolvedValueOnce(reply);
@@ -134,5 +138,66 @@ describe('avatar sessions with Simli', () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('down')));
     expect((await start()).status).toBe(502);
     expect(prisma.avatarSession.create).not.toHaveBeenCalled();
+  });
+});
+
+describe('counting the minutes used', () => {
+  const at = (minute, second = 0) => new Date(Date.UTC(2026, 11, 30, 9, minute, second));
+  const SESSION = '5e551011-0000-4000-8000-000000000001';
+
+  it('counts an ended session by the minutes it ran, rounded up, and one never ended in full', async () => {
+    prisma.avatarSession.findMany.mockResolvedValue([
+      { createdAt: at(0), endedAt: at(2, 10), maxMinutes: 10 }, // 2 min 10 s -> 3
+      { createdAt: at(10), endedAt: at(10, 5), maxMinutes: 10 }, // 5 s -> 1
+      { createdAt: at(20), endedAt: at(45), maxMinutes: 10 }, // ended late -> its length
+      { createdAt: at(50), endedAt: null, maxMinutes: 10 }, // never ended -> its length
+    ]);
+    const res = await request(app).get('/api/v1/avatar/usage').set(as());
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ usedMinutes: 24, allowanceMinutes: 120, remainingMinutes: 96 });
+    expect(prisma.avatarSession.findMany.mock.calls[0][0].where).toMatchObject({
+      organisationId: ORG,
+      userId: ME,
+    });
+  });
+
+  it("records the end by the server's clock, only for the person who started it", async () => {
+    const started = { id: SESSION, createdAt: new Date(Date.now() - 150_000), maxMinutes: 10 };
+    prisma.avatarSession.findFirst
+      .mockResolvedValueOnce({ ...started, endedAt: null })
+      .mockImplementationOnce(async () => ({
+        ...started,
+        endedAt: prisma.avatarSession.updateMany.mock.calls[0][0].data.endedAt,
+      }));
+    prisma.avatarSession.updateMany.mockResolvedValue({ count: 1 });
+
+    const res = await request(app).post(`/api/v1/avatar/sessions/${SESSION}/end`).set(as());
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ sessionId: SESSION, minutes: 3 });
+    expect(Date.parse(res.body.endedAt)).toBeGreaterThan(Date.now() - 5_000);
+    const where = { id: SESSION, organisationId: ORG, userId: ME };
+    expect(prisma.avatarSession.findFirst.mock.calls[0][0].where).toEqual(where);
+    // Only a session not ended yet is changed.
+    expect(prisma.avatarSession.updateMany.mock.calls[0][0].where).toEqual({ ...where, endedAt: null });
+  });
+
+  it('changes nothing when the session has already ended', async () => {
+    prisma.avatarSession.findFirst.mockResolvedValue({
+      id: SESSION,
+      createdAt: at(0),
+      endedAt: at(4),
+      maxMinutes: 10,
+    });
+    const res = await request(app).post(`/api/v1/avatar/sessions/${SESSION}/end`).set(as());
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ sessionId: SESSION, endedAt: at(4).toISOString(), minutes: 4 });
+    expect(prisma.avatarSession.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("answers 404 for someone else's session, and 400 for an id that is not a UUID", async () => {
+    prisma.avatarSession.findFirst.mockResolvedValue(null);
+    expect((await request(app).post(`/api/v1/avatar/sessions/${SESSION}/end`).set(as())).status).toBe(404);
+    expect((await request(app).post('/api/v1/avatar/sessions/not-an-id/end').set(as())).status).toBe(400);
+    expect(prisma.avatarSession.updateMany).not.toHaveBeenCalled();
   });
 });
