@@ -600,7 +600,7 @@ Permissions: `recruitment.view` (see everything), `recruitment.manage` (create a
 `POST /avatar/sessions { purpose: "coach", coach?: "female" | "male" }` checks the `ai_coaching` feature and the person's monthly minutes (`AVATAR_MONTHLY_MINUTES`), then returns a short-lived token from the provider in `AVATAR_PROVIDER`, with `provider` saying which one:
 
 - `heygen` (default): HeyGen LiveAvatar. `503` until `LIVEAVATAR_API_KEY` and `LIVEAVATAR_AVATAR_ID` are set.
-- `simli`: Simli. `503` until `SIMLI_API_KEY` and a face are set. With both `SIMLI_FACE_ID_FEMALE` and `SIMLI_FACE_ID_MALE`, the face follows `coach`; otherwise `SIMLI_FACE_ID` is used.
+- `simli`: Simli. `503` until `SIMLI_API_KEY` and a face are set. With both `SIMLI_FACE_ID_FEMALE` and `SIMLI_FACE_ID_MALE`, the face follows `coach`; otherwise `SIMLI_FACE_ID` is used. `SIMLI_BACKGROUND_ID` (the id Simli gave a background uploaded with `POST /assets/backgrounds`) is shown behind the face instead of its photo's own; Trinity-2 faces only, others ignore it. Unset, the photo's background stays. Warnings Simli returns, such as a background id that isn't the account's, are logged.
 
 Every session is recorded in `avatar_sessions` with its provider. `POST /avatar/sessions/:id/end` (the person who started it, `200 { sessionId, endedAt, minutes }`) records when the video stopped, by the server's clock; ending it again changes nothing. An ended session counts the minutes it ran, rounded up (at least 1, at most its length); one never ended counts its full length. `GET /avatar/usage` answers `{ month, usedMinutes, allowanceMinutes, remainingMinutes }` on that basis. Interview sessions wait for capability assessments.
 

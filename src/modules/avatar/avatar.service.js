@@ -112,6 +112,7 @@ async function requestSimliToken(minutes, faceId) {
         handleSilence: true,
         maxSessionLength: minutes * 60,
         maxIdleTime: SIMLI_IDLE_SECONDS,
+        ...(env.SIMLI_BACKGROUND_ID && { background_id: env.SIMLI_BACKGROUND_ID }),
       }),
       signal: AbortSignal.timeout(20000),
     });
@@ -121,6 +122,10 @@ async function requestSimliToken(minutes, faceId) {
   }
   const body = await response.json().catch(() => null);
   if (!response.ok) return { ok: false, status: response.status, body };
+  // e.g. a background id that is not this account's: Simli drops it and uses the face's own.
+  if (Array.isArray(body?.warnings) && body.warnings.length) {
+    logger.warn({ warnings: body.warnings }, 'Simli accepted the session with warnings');
+  }
   const token = body?.session_token;
   if (typeof token !== 'string' || !token) {
     logger.error({ keys: Object.keys(body ?? {}) }, 'Simli response had no token');

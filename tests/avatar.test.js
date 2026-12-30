@@ -7,6 +7,7 @@ process.env.SIMLI_API_KEY = 'simli-secret';
 process.env.SIMLI_FACE_ID = 'face-shared';
 process.env.SIMLI_FACE_ID_FEMALE = 'face-female';
 process.env.SIMLI_FACE_ID_MALE = 'face-male';
+process.env.SIMLI_BACKGROUND_ID = 'c0ffee00-0000-4000-8000-0000000000b9';
 process.env.AVATAR_MONTHLY_MINUTES = '120';
 
 vi.mock('../src/lib/prisma.js', () => ({
@@ -76,7 +77,11 @@ describe('avatar sessions with Simli', () => {
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe('https://api.simli.ai/compose/token');
     expect(init.headers['x-simli-api-key']).toBe('simli-secret');
-    expect(JSON.parse(init.body)).toMatchObject({ faceId: 'face-shared', maxSessionLength: 600 });
+    expect(JSON.parse(init.body)).toMatchObject({
+      faceId: 'face-shared',
+      maxSessionLength: 600,
+      background_id: 'c0ffee00-0000-4000-8000-0000000000b9',
+    });
     expect(prisma.avatarSession.create.mock.calls[0][0].data).toMatchObject({
       organisationId: ORG,
       userId: ME,
@@ -138,6 +143,18 @@ describe('avatar sessions with Simli', () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('down')));
     expect((await start()).status).toBe(502);
     expect(prisma.avatarSession.create).not.toHaveBeenCalled();
+  });
+
+  it('still starts the session when Simli drops the background with a warning', async () => {
+    simliReplies(
+      Response.json({
+        session_token: 'simli-token',
+        warnings: ["background_id dropped as not your account's"],
+      }),
+    );
+    const res = await start();
+    expect(res.body.token).toBe('simli-token');
+    expect(prisma.avatarSession.create).toHaveBeenCalledTimes(1);
   });
 });
 

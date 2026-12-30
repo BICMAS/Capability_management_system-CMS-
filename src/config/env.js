@@ -52,6 +52,11 @@ const envSchema = z
     SIMLI_FACE_ID: z.string().optional(),
     SIMLI_FACE_ID_FEMALE: z.string().optional(),
     SIMLI_FACE_ID_MALE: z.string().optional(),
+    // A background uploaded to Simli (POST /assets/backgrounds), shown behind every Simli face instead of
+    // the face photo's own. Trinity-2 faces only; others ignore it. Unset: the photo's own background.
+    SIMLI_BACKGROUND_ID: z
+      .uuid('SIMLI_BACKGROUND_ID must be the id Simli gave the uploaded background')
+      .optional(),
     SIMLI_URL: z.string().url().default('https://api.simli.ai'),
     // HeyGen LiveAvatar video avatar. When the key is unset, POST /avatar/sessions returns 503.
     LIVEAVATAR_API_KEY: z.string().optional(),
