@@ -36,3 +36,13 @@ avatarRouter.post('/sessions', validate({ body: sessionSchema }), async (req, re
   );
   res.status(201).json(session);
 });
+
+// POST /api/v1/avatar/sessions/:id/end -> { sessionId, endedAt, minutes }
+// The app calls this when the video stops; from then the minutes it ran count instead of its length.
+avatarRouter.post(
+  '/sessions/:id/end',
+  validate({ params: z.object({ id: z.uuid({ error: 'id must be a UUID' }) }) }),
+  async (req, res) => {
+    res.json(await service.endSession(req.auth, req.params.id));
+  },
+);

@@ -13,13 +13,23 @@ function monthStart(now = new Date()) {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
 }
 
+/**
+ * The minutes a session counts against the month: once it is ended, the time it ran, rounded up to a
+ * whole minute (at least 1, at most its length); until then, its whole length.
+ */
+export function minutesCounted({ createdAt, endedAt, maxMinutes }) {
+  if (!endedAt) return maxMinutes;
+  const ran = Math.ceil((endedAt.getTime() - createdAt.getTime()) / 60_000);
+  return Math.min(maxMinutes, Math.max(1, ran));
+}
+
 export async function usage(auth) {
   const since = monthStart();
-  const agg = await prisma.avatarSession.aggregate({
+  const sessions = await prisma.avatarSession.findMany({
     where: { organisationId: auth.organisationId, userId: auth.userId, createdAt: { gte: since } },
-    _sum: { maxMinutes: true },
+    select: { createdAt: true, endedAt: true, maxMinutes: true },
   });
-  const usedMinutes = agg._sum.maxMinutes ?? 0;
+  const usedMinutes = sessions.reduce((sum, session) => sum + minutesCounted(session), 0);
   return {
     month: since.toISOString().slice(0, 7),
     usedMinutes,
@@ -180,4 +190,24 @@ export async function createSession(auth, { purpose, assessmentId, coach }) {
     sandbox: provider.sandbox(),
     provider: env.AVATAR_PROVIDER,
   };
+}
+
+/**
+ * Records that the person's video session stopped, so only the minutes it ran count. The time is the
+ * server's. Ending it again changes nothing. Only the person who started it can end it.
+ */
+export async function endSession(auth, id) {
+  const where = { id, organisationId: auth.organisationId, userId: auth.userId };
+  const select = { id: true, createdAt: true, endedAt: true, maxMinutes: true };
+  let session = await prisma.avatarSession.findFirst({ where, select });
+  if (!session) throw AppError.notFound('Video session not found');
+  if (!session.endedAt) {
+    // Only the first end counts, also when two arrive together.
+    await prisma.avatarSession.updateMany({
+      where: { ...where, endedAt: null },
+      data: { endedAt: new Date() },
+    });
+    session = await prisma.avatarSession.findFirst({ where, select });
+  }
+  return { sessionId: session.id, endedAt: session.endedAt.toISOString(), minutes: minutesCounted(session) };
 }
